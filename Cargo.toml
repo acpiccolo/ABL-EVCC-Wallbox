@@ -24,19 +24,25 @@ bin-dependencies = [
     "dep:clap-verbosity-flag",
     "dep:flexi_logger",
     "dep:humantime",
+    "dep:log",
     "dep:rumqttc",
     "dep:serde_json",
     "dep:yaml_serde",
+    "tokio/io-std",
+    "tokio/macros",
+    "tokio/rt-multi-thread",
+    "tokio/signal",
+    "tokio/sync",
 ]
 serde = ["dep:serde"]
-tokio-sync = []
-tokio-async = ["dep:tokio", "tokio/io-std", "tokio/io-util", "tokio/macros", "tokio/net", "tokio/rt-multi-thread", "tokio/signal", "tokio/time"]
+tokio-sync = ["dep:anyhow", "dep:log", "dep:tokio-serial"]
+tokio-async = ["dep:anyhow", "dep:tokio", "dep:tokio-serial", "tokio/io-util", "tokio/net", "tokio/time"]
 
 [dependencies]
 thiserror = "2"
-tokio-serial = "5"
-anyhow = "1"
-log = "0.4"
+tokio-serial = { version = "5", optional = true }
+anyhow = { version = "1", optional = true }
+log = { version = "0.4", optional = true }
 clap = { version = "4", optional = true }
 clap-verbosity-flag = { version = "3", optional = true }
 flexi_logger = { version = "0.32", optional = true }
@@ -45,7 +51,7 @@ rumqttc = { version = "0.25", features = ["use-rustls"], optional = true }
 serde_json = { version = "1", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 yaml_serde = { version = "0.10", optional = true }
-tokio = { version = "1", features = ["sync"], default-features = false, optional = true }
+tokio = { version = "1", default-features = false, optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full"] }

@@ -1,3 +1,5 @@
+#![cfg(feature = "bin-dependencies")]
+
 use serde::Deserialize;
 
 #[derive(Deserialize, Debug, PartialEq)]
