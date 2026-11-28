@@ -3,8 +3,9 @@
 //! Provides the Modbus ASCII client [`AsciiClient`] and stateless helper struct [`Evcc2`].
 
 use crate::protocol::{
-    amperes_to_evcc2_duty_cycle, decode_ascii_frame, encode_ascii_frame, evcc2_registers, power_watts_to_amperes,
-    Evcc2Firmware, Evcc2Measurements, Evcc2ModbusSettings, Evcc2Status, Evcc2SystemFlags,
+    amperes_to_evcc2_duty_cycle, decode_ascii_frame, encode_ascii_frame, evcc2_registers,
+    power_watts_to_amperes, Evcc2Firmware, Evcc2Measurements, Evcc2ModbusSettings, Evcc2Status,
+    Evcc2SystemFlags,
 };
 use anyhow::{bail, Context, Result};
 use log::*;
@@ -17,6 +18,17 @@ use std::{
 enum AsciiTransport {
     Serial(Box<dyn tokio_serial::SerialPort>),
     Tcp(TcpStream),
+}
+
+#[derive(Debug, Clone)]
+enum ReconnectConfig {
+    Tcp(SocketAddr),
+    Serial {
+        device: String,
+        baud_rate: u32,
+        parity: tokio_serial::Parity,
+        stop_bits: tokio_serial::StopBits,
+    },
 }
 
 impl std::fmt::Debug for AsciiTransport {
@@ -60,6 +72,7 @@ pub struct AsciiClient {
     slave_id: u8,
     timeout: Duration,
     delay: Duration,
+    reconnect_config: Option<ReconnectConfig>,
 }
 
 impl AsciiClient {
@@ -83,6 +96,7 @@ impl AsciiClient {
             slave_id,
             timeout,
             delay,
+            reconnect_config: None,
         })
     }
 
@@ -130,6 +144,7 @@ impl AsciiClient {
             slave_id,
             timeout,
             delay,
+            reconnect_config: None,
         })
     }
 
@@ -152,7 +167,14 @@ impl AsciiClient {
             .open()
             .with_context(|| format!("Failed to open serial device {device}"))?;
 
-        Self::from_serial(port, slave_id, delay)
+        let mut client = Self::from_serial(port, slave_id, delay)?;
+        client.reconnect_config = Some(ReconnectConfig::Serial {
+            device: device.to_owned(),
+            baud_rate,
+            parity,
+            stop_bits,
+        });
+        Ok(client)
     }
 
     /// Connect via TCP (e.g. to serial-to-ethernet bridge like Elfin EW11 at `192.168.3.128:8899`).
@@ -172,7 +194,52 @@ impl AsciiClient {
         stream.set_read_timeout(Some(timeout))?;
         stream.set_write_timeout(Some(timeout))?;
 
-        Self::from_tcp(stream, slave_id, delay)
+        let mut client = Self::from_tcp(stream, slave_id, delay)?;
+        client.reconnect_config = Some(ReconnectConfig::Tcp(socket_addr));
+        Ok(client)
+    }
+
+    /// Reopen the TCP or serial connection created by [`connect_tcp`](Self::connect_tcp) or
+    /// [`connect_serial`](Self::connect_serial).
+    ///
+    /// Clients created from an already-open stream with [`from_tcp`](Self::from_tcp) or
+    /// [`from_serial`](Self::from_serial) do not retain connection details and cannot reconnect.
+    pub fn reconnect(&mut self) -> Result<()> {
+        let connection = self
+            .reconnect_config
+            .clone()
+            .context("Cannot reconnect a client created from an existing stream")?;
+
+        let transport = match connection {
+            ReconnectConfig::Tcp(address) => {
+                let stream = TcpStream::connect_timeout(&address, self.timeout)
+                    .with_context(|| format!("Failed to reconnect to TCP server {address}"))?;
+                stream
+                    .set_read_timeout(Some(self.timeout))
+                    .context("Failed to set TCP read timeout after reconnect")?;
+                stream
+                    .set_write_timeout(Some(self.timeout))
+                    .context("Failed to set TCP write timeout after reconnect")?;
+                AsciiTransport::Tcp(stream)
+            }
+            ReconnectConfig::Serial {
+                device,
+                baud_rate,
+                parity,
+                stop_bits,
+            } => {
+                let port = tokio_serial::new(&device, baud_rate)
+                    .parity(parity)
+                    .stop_bits(stop_bits)
+                    .data_bits(tokio_serial::DataBits::Eight)
+                    .timeout(self.timeout)
+                    .open()
+                    .with_context(|| format!("Failed to reopen serial device {device}"))?;
+                AsciiTransport::Serial(port)
+            }
+        };
+        self.reader = BufReader::new(transport);
+        Ok(())
     }
 
     /// Returns the currently configured slave ID.

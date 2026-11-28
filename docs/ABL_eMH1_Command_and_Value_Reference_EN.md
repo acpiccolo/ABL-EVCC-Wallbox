@@ -31,14 +31,14 @@ This document provides complete, field-level documentation of all commands, conf
 | Abbreviation / Term | Full Name | Technical Explanation and Function |
 |---|---|---|
 | **CP** | **Control Pilot** | Signal contact per IEC 61851-1 in the Type 2 connector. Wallbox and EV communicate via a 1 kHz PWM signal. The voltage level indicates operating state (+12V = no EV, +9V = EV connected, +6V = charging request), while the duty cycle defines the maximum allowable charging current. |
-| **CS / PP** | **Cable Sensing / Proximity Pilot** | Resistor coding between PP and PE in the charging cable. The wallbox detects the cable's current-carrying capacity (e.g. 13A, 20A, 32A). |
+| **CS / PP** | **Cable Sensing / Proximity Pilot** | Resistor coding between PP and PE in the charging cable. The wallbox detects the cable's current-carrying capacity (e.g. 13.0A, 20.0A, 32.0A). |
 | **PWM** | **Pulse Width Modulation** | A square-wave signal of constant frequency (1 kHz) whose pulse width (duty cycle) is variable. |
-| **Duty Cycle** | **Pulse Ratio (Tastgrad)** | Percentage of the high phase relative to the period length, expressed in tenths of a percent ($0.1\,\%$ steps). Formula: $\text{Current (A)} = \text{Duty Cycle} \times 0.06$. $267$ corresponds to $26.7\,\% = 16\,\text{A}$. $1000$ ($100\,\%$) means charging is disabled. |
+| **Duty Cycle** | **Pulse Ratio (Tastgrad)** | Percentage of the high phase relative to the period length, expressed in tenths of a percent ($0.1\,\%$ steps). Formula: $\text{Current (A)} = \text{Duty Cycle} \times 0.06$. $267$ corresponds to $26.7\,\% = 16.0\,\text{A}$. $1000$ ($100\,\%$) means charging is disabled. |
 | **EV** | **Electric Vehicle** | The connected electric vehicle and its On-Board Charger (OBC). |
 | **EVSE** | **Electric Vehicle Supply Equipment** | The charging station / wallbox infrastructure. |
 | **EVCC** | **Electric Vehicle Charge Controller** | The charge control board installed inside the wallbox (ABL EVCC2 or EVCC3 series). |
 | **PCBA** | **Printed Circuit Board Assembly** | The populated controller board. The version code (e.g. `160307` for March 7, 2016) identifies the hardware revision. |
-| **RDC-MD** | **Residual Direct Current - Monitoring Device** | Built-in electronic DC residual current detector. Trips at smooth DC residual current $\ge 6\,\text{mA}$ and opens all contactor poles, preventing saturation of upstream Type A RCDs. |
+| **RDC-MD** | **Residual Direct Current - Monitoring Device** | Built-in electronic DC residual current detector. Trips at smooth DC residual current $\ge 6.0\,\text{mA}$ and opens all contactor poles, preventing saturation of upstream Type A RCDs. |
 | **Welding Detection** | **Contactor Monitor** | Safety check inspecting the switching contacts of the main power contactor after shutdown to detect stuck or welded contacts. |
 | **LRC** | **Longitudinal Redundancy Check** | Checksum algorithm used in Modbus ASCII: sum of all data bytes modulo 256, two's complement inverted (`wrapping_neg`), hex-encoded as 2 ASCII characters. |
 | **8E1** | **Serial Data Format** | 8 data bits, Even parity, 1 stop bit at 38400 baud. |
@@ -78,11 +78,11 @@ The ABL eMH1 reports its exact operating position via the status byte in registe
 ## 3. Calculation Principles: Current vs. Power
 
 - **Amperes (`set-current`) is always the current per phase:**
-  Allowable range: `0` (halt / stop charging) or `6.0` to `80.0` Amperes. Decimal values with sub-ampere resolution (e.g. `7.5` or `6.4`) are supported via PWM duty cycle (0.1% steps, corresponding to ~0.06A theoretical resolution).
+  Allowable range: `0.0` (halt / stop charging) or `6.0` to `80.0` Amperes. Decimal values with sub-ampere resolution (e.g. `7.5` or `6.4`) are supported via PWM duty cycle (0.1% steps, corresponding to ~0.06A theoretical resolution).
 - **Watts (`set-power`) is always the total power across 3 phases (at $3 \times 230\,\text{V}$):**
   $$\text{Current per phase (A)} = \frac{\text{Power (W)}}{3 \times 230\,\text{V}}$$
-  - `11000 W` $\rightarrow$ $11000 / 690 = 15.94\,\text{A}$ per phase (effective power $\approx 11000\,\text{W}$)
-  - `22000 W` $\rightarrow$ $22000 / 690 = 31.88\,\text{A}$ per phase (effective power $\approx 22000\,\text{W}$)
+  - `11000 W` $\rightarrow$ $11000 / 690 \approx 15.9\,\text{A}$ per phase (effective power $\approx 11000\,\text{W}$)
+  - `22000 W` $\rightarrow$ $22000 / 690 \approx 31.9\,\text{A}$ per phase (effective power $\approx 22000\,\text{W}$)
   - `0 W` $\rightarrow$ $\mathbf{0.0\,\text{A}}$ (charging stopped)
 
 ---
@@ -124,10 +124,10 @@ Reads the current limit setting from register `0x0014`.
   }
   ```
 - **Field definitions:**
-  - `current_amperes` (Float, unit: `A`): Calculated current limit per phase ($267 \times 0.06 = 16.02\,\text{A}$).
+  - `current_amperes` (Float, unit: `A`): Calculated current limit per phase, rounded to one decimal place (`16.0 A`).
   - `duty_cycle_percent` (Float, unit: `%`): PWM duty cycle in percent ($26.7\,\%$).
   - `duty_cycle_permille` (Integer, unit: `‰`): Raw value of register `0x0014` in tenths of a percent ($267$). $1000$ denotes charging disabled.
-  - `enabled` (Boolean): `true` if current limit $\ge 6\,\text{A}$ (charge release active); `false` if $0\,\text{A}$ (charge release revoked).
+  - `enabled` (Boolean): `true` if current limit $\ge 6.0\,\text{A}$ (charge release active); `false` if $0.0\,\text{A}$ (charge release revoked).
 
 ---
 
@@ -135,11 +135,11 @@ Reads the current limit setting from register `0x0014`.
 Sets the charging current limit per phase in register `0x0014`.
 
 - **Arguments:**
-  - `<AMPERES>`: Float (`0` or `6.0`..`80.0`). Current in Amperes per phase (e.g. `16` or `7.5`).
-  - `-f, --force`: Bypasses confirmation prompt when setting `0A`.
+  - `<AMPERES>`: Float (`0.0` or `6.0`..`80.0`). Current in Amperes per phase (e.g. `16.0` or `7.5`).
+  - `-f, --force`: Bypasses confirmation prompt when setting `0.0A`.
 - **Output:**
   ```text
-  Charging current successfully set to: 16A per phase (Total 3-phase power: 11040W)
+  Charging current successfully set to: 16.0A per phase (Total 3-phase power: 11040W)
   ```
 
 ---
@@ -152,7 +152,7 @@ Calculates current per phase from 3-phase power in Watts and writes to register 
   - `-f, --force`: Bypasses confirmation prompt when setting `0W`.
 - **Output:**
   ```text
-  Charging power 11000W (3-phase) successfully converted and set to: 16A per phase (effective power: 11040W).
+  Charging power 11000W (3-phase) successfully converted and set to: 16.0A per phase (effective power: 11040W).
   ```
 
 ---
@@ -256,7 +256,7 @@ Reads internal diagnostic and operational flags from register `0x0006` (2 words 
   - `b1_b2_disabled` (Boolean): `true` if automatic transition to B2 is inhibited (e.g. external enable switch open).
   - `b1_b2_disabled_after_power_cycle` (Boolean): `true` if manual re-enable is enforced after power disruption.
   - `upstream_comm_lost` (Boolean): `true` if communication watchdog expired (error F4 / BC6).
-  - `load_imbalance_detected` (Boolean): `true` if phase imbalance $>20\,\text{A}$ is active (BC3).
+  - `load_imbalance_detected` (Boolean): `true` if phase imbalance $>20.0\,\text{A}$ is active (BC3).
   - `overtemperature_detected` (Boolean): `true` if internal operating temperature exceeds $60^\circ\text{C}$ (BC5).
   - `phase_current_meter_fault` (Boolean): `true` if current measurement hardware failed (BC4).
   - `e0_a1_disabled` / `a1_b1_disabled` (Boolean): State transitions blocked by configuration.
@@ -289,13 +289,13 @@ Reads serial communications parameters from register `0x0003`.
 Enables charging and writes current limit to register `0x0014`.
 
 - **Options:**
-  - `[AMPERES]`: Current in Amperes per phase (default: `16`, supports decimal values like `6.4`).
+  - `[AMPERES]`: Current in Amperes per phase (default: `16.0`, supports decimal values like `6.4`).
   - `--power <WATTS>`: Total 3-phase power in Watts (e.g. `11000`), converted to Amperes per phase.
 
 ---
 
 ### `disable [--force]`
-Revokes charging permission (writes `0` to register `0x0014`), causing the contactor to open and stopping charging immediately.
+Revokes charging permission by setting the current limit to `0.0 A` (register value `1000` / `0x03E8`), causing the contactor to open and stopping charging immediately.
 
 - **Options:**
   - `-f, --force`: Suppresses interactive confirmation prompt.
@@ -380,13 +380,13 @@ Polls the wallbox periodically at the configured interval (default: 2 seconds).
   - `<topic>/status_description`: Human-readable status description
   - `<topic>/ev_connected`: Boolean (`true`/`false`)
   - `<topic>/configured_current`: Target charging current in Amperes per phase
-  - `<topic>/enabled`: Boolean (`true` if current $\ge 6\,\text{A}$)
+  - `<topic>/enabled`: Boolean (`true` if current $\ge 6.0\,\text{A}$)
   - `<topic>/current_l1`, `current_l2`, `current_l3`: Measured phase currents in Amperes
   - `<topic>/power`: Total calculated active power in Watts
   - `<topic>/JSON`: Full JSON measurement object
 
 - **Bidirectional remote control (when `allow_control: true` in `mqtt.yaml`):**
-  - `<topic>/set/current`: Sets current in **Amperes per phase** (e.g. `16` or `0`). Capped by `max_current`.
+  - `<topic>/set/current`: Sets current in **Amperes per phase** (e.g. `16.0` or `0.0`). Capped by `max_current`.
   - `<topic>/set/power`: Sets power in **Watts for 3 phases** (e.g. `11000` or `0`). Capped by `max_current`.
   - `<topic>/set/enable`: `"true"` (enables charging at `max_current` per phase) or `"false"` (stops charging).
   - `<topic>/set/wake_up`: `"true"` (triggers CP wake-up sequence E0 -> A1).

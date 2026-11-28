@@ -31,14 +31,14 @@ Dieses Dokument bietet eine vollständige, feldgenaue Dokumentation aller Komman
 | Abkürzung / Begriff | Vollständige Bezeichnung | Technische Erklärung und Funktion |
 |---|---|---|
 | **CP** | **Control Pilot** | Signalkontakt nach IEC 61851-1 im Typ-2-Stecker. Über ein 1-kHz-PWM-Signal kommunizieren Wallbox und Fahrzeug. Das Spannungsniveau signalisiert den Zustand (+12V = kein Auto, +9V = Auto verbunden, +6V = Ladeanforderung), während das Tastverhältnis (Duty Cycle) die maximal erlaubte Stromstärke vorgibt. |
-| **CS / PP** | **Cable Sensing / Proximity Pilot** | Widerstandskodierung zwischen PP und PE im Ladekabel. Die Wallbox erkennt darüber die Stromtragfähigkeit des Kabels (z. B. 13A, 20A, 32A). |
+| **CS / PP** | **Cable Sensing / Proximity Pilot** | Widerstandskodierung zwischen PP und PE im Ladekabel. Die Wallbox erkennt darüber die Stromtragfähigkeit des Kabels (z. B. 13,0A, 20,0A, 32,0A). |
 | **PWM** | **Pulsweitenmodulation** | Rechtecksignal konstanter Frequenz (1 kHz), dessen Pulsbreite (Tastgrad) variabel ist. |
-| **Duty Cycle / Tastgrad** | **Pulsweitenverhältnis** | Anteil der High-Phase an der Periodendauer in Promille ($0{,}1\,\%$-Schritten). Formel: $\text{Strom (A)} = \text{Tastgrad} \times 0{,}06$. $267$ entspricht $26{,}7\,\% = 16\,\text{A}$. $1000$ ($100\,\%$) bedeutet Laden gesperrt. |
+| **Duty Cycle / Tastgrad** | **Pulsweitenverhältnis** | Anteil der High-Phase an der Periodendauer in Promille ($0{,}1\,\%$-Schritten). Formel: $\text{Strom (A)} = \text{Tastgrad} \times 0{,}06$. $267$ entspricht $26{,}7\,\% = 16{,}0\,\text{A}$. $1000$ ($100\,\%$) bedeutet Laden gesperrt. |
 | **EV** | **Electric Vehicle** | Das angeschlossene Elektrofahrzeug bzw. dessen On-Board-Charger (OBC). |
 | **EVSE** | **Electric Vehicle Supply Equipment** | Die Ladeinfrastruktur (Wallbox / Ladestation). |
 | **EVCC** | **Electric Vehicle Charge Controller** | Die in der Wallbox verbaute Steuerelektronik (ABL EVCC2 bzw. EVCC3). |
 | **PCBA** | **Printed Circuit Board Assembly** | Die bestückte Steuerplatine der Wallbox. Der Code (z. B. `160307` für 07.03.2016) identifiziert das Hardware-Layout. |
-| **RDC-MD** | **Residual Direct Current - Monitoring Device** | Integrierte Gleichfehlerstrom-Überwachung. Löst bei einem glatten DC-Fehlerstrom von $\ge 6\,\text{mA}$ aus und trennt das Ladeschütz allpolig. Verhindert die Vormagnetisierung bauseitiger Typ-A-FI-Schutzschalter. |
+| **RDC-MD** | **Residual Direct Current - Monitoring Device** | Integrierte Gleichfehlerstrom-Überwachung. Löst bei einem glatten DC-Fehlerstrom von $\ge 6{,}0\,\text{mA}$ aus und trennt das Ladeschütz allpolig. Verhindert die Vormagnetisierung bauseitiger Typ-A-FI-Schutzschalter. |
 | **Welding Detection** | **Schütz-Verschweißungserkennung** | Sicherheitsprüfung der Schaltkontakte des Leistungsschützes nach dem Abschalten. Erkennt, ob Kontakte kleben oder verschweißt sind. |
 | **LRC** | **Longitudinal Redundancy Check** | Prüfsummenalgorithmus für Modbus ASCII: Summe aller Datenbytes (Modulo 256), negiert im Zweierkomplement (`wrapping_neg`), hexadezimal kodiert. |
 | **8E1** | **Serielles Datenformat** | 8 Datenbits, Even Parity (gerade Parität), 1 Stopbit bei 38400 Baud. |
@@ -78,11 +78,11 @@ Die ABL eMH1 liefert im Status-Byte (Register `0x0004` bzw. Byte 1 in `0x002E`) 
 ## 3. Berechnungsgrundlagen: Stromstärke vs. Leistung
 
 - **Ampere (`set-current`) ist immer der Strom pro Phase:**
-  Zulässiger Wertebereich: `0` (Ladestopp) oder `6.0` bis `80.0` Ampere. Dezimalwerte mit Sub-Ampere-Auflösung (z. B. `7.5` oder `6.4`) werden über das PWM-Tastverhältnis (0,1 %-Schritte, entspricht ~0,06 A theoretische Auflösung) präzise unterstützt.
+  Zulässiger Wertebereich: `0.0` (Ladestopp) oder `6.0` bis `80.0` Ampere. Dezimalwerte mit Sub-Ampere-Auflösung (z. B. `7.5` oder `6.4`) werden über das PWM-Tastverhältnis (0,1 %-Schritte, entspricht ~0,06 A theoretische Auflösung) präzise unterstützt.
 - **Watt (`set-power`) ist immer die Gesamtleistung für 3 Phasen (bei $3 \times 230\,\text{V}$):**
   $$\text{Ampere pro Phase} = \frac{\text{Leistung (W)}}{3 \times 230\,\text{V}}$$
-  - `11000 W` $\rightarrow$ $11000 / 690 = 15{,}94\,\text{A}$ pro Phase (entspricht $\approx 11.000\,\text{W}$)
-  - `22000 W` $\rightarrow$ $22000 / 690 = 31{,}88\,\text{A}$ pro Phase (entspricht $\approx 22.000\,\text{W}$)
+  - `11000 W` $\rightarrow$ $11000 / 690 \approx 15{,}9\,\text{A}$ pro Phase (entspricht $\approx 11.000\,\text{W}$)
+  - `22000 W` $\rightarrow$ $22000 / 690 \approx 31{,}9\,\text{A}$ pro Phase (entspricht $\approx 22.000\,\text{W}$)
   - `0 W` $\rightarrow$ $\mathbf{0{,}0\,\text{A}}$ (Laden stoppen)
 
 ---
@@ -131,7 +131,7 @@ Liest das aktuell vorgegebene Stromlimit aus Register `0x0014`.
   - `duty_cycle_permille` (Integer, Einheit: `‰`):
     Rohwert aus Register `0x0014` in 0,1 %-Schritten ($267$). $1000$ bedeutet Ladevorgang deaktiviert.
   - `enabled` (Boolean):
-    `true`, wenn der Sollstrom $\ge 6\,\text{A}$ beträgt (Ladefreigabe aktiv). `false`, wenn $0\,\text{A}$ (gesperrt).
+    `true`, wenn der Sollstrom $\ge 6{,}0\,\text{A}$ beträgt (Ladefreigabe aktiv). `false`, wenn $0{,}0\,\text{A}$ (gesperrt).
 
 ---
 
@@ -139,11 +139,11 @@ Liest das aktuell vorgegebene Stromlimit aus Register `0x0014`.
 Setzt das Stromlimit pro Phase in Register `0x0014`.
 
 - **Argumente:**
-  - `<AMPERES>`: Float (`0` oder `6.0`..`80.0`). Stromstärke in Ampere pro Phase (z. B. `16` oder `7.5`).
-  - `-f, --force`: Überspringt die Bestätigungsabfrage beim Setzen von `0A`.
+  - `<AMPERES>`: Float (`0.0` oder `6.0`..`80.0`). Stromstärke in Ampere pro Phase (z. B. `16.0` oder `7.5`).
+  - `-f, --force`: Überspringt die Bestätigungsabfrage beim Setzen von `0.0A`.
 - **Konsolen-Ausgabe:**
   ```text
-  Charging current successfully set to: 16A per phase (Total 3-phase power: 11040W)
+  Charging current successfully set to: 16.0A per phase (Total 3-phase power: 11040W)
   ```
 
 ---
@@ -156,7 +156,7 @@ Berechnet aus der dreiphasigen Leistung in Watt die Stromstärke pro Phase und s
   - `-f, --force`: Überspringt die Bestätigungsabfrage bei `0W`.
 - **Konsolen-Ausgabe:**
   ```text
-  Charging power 11000W (3-phase) successfully converted and set to: 16A per phase (effective power: 11040W).
+  Charging power 11000W (3-phase) successfully converted and set to: 16.0A per phase (effective power: 11040W).
   ```
 
 ---
@@ -260,7 +260,7 @@ Liest interne Betriebs- und Diagnose-Flags aus Register `0x0006` (2 Wörter / 4 
   - `b1_b2_disabled` (Boolean): `true`, wenn automatische Ladefreigabe blockiert ist (z. B. durch externes Freigabesignal an Klemme EN1/EN2).
   - `b1_b2_disabled_after_power_cycle` (Boolean): `true`, wenn nach Spannungsunterbrechung stets eine manuelle Neu-Freigabe erzwungen wird.
   - `upstream_comm_lost` (Boolean): `true`, wenn der Kommunikations-Watchdog zu einem übergeordneten Master ausgelöst hat (Fehler F4/BC6).
-  - `load_imbalance_detected` (Boolean): `true`, wenn eine unzulässige Schieflast von $>20\,\text{A}$ zwischen den Phasen festgestellt wurde (BC3).
+  - `load_imbalance_detected` (Boolean): `true`, wenn eine unzulässige Schieflast von $>20{,}0\,\text{A}$ zwischen den Phasen festgestellt wurde (BC3).
   - `overtemperature_detected` (Boolean): `true`, wenn Gehäusetemperatur $60^\circ\text{C}$ bis $80^\circ\text{C}$ überschreitet (BC5).
   - `phase_current_meter_fault` (Boolean): `true`, wenn bei der Strommessung ein Sensorfehler vorliegt (BC4).
   - `e0_a1_disabled` / `a1_b1_disabled` (Boolean): Zustandsübergänge softwareseitig gesperrt.
@@ -293,13 +293,13 @@ Liest die Übertragungsparameter der seriellen Schnittstelle aus Register `0x000
 Erteilt die Ladefreigabe. Schreibt das entsprechende Stromlimit in Register `0x0014`.
 
 - **Optionen:**
-  - `[AMPERES]`: Stromstärke pro Phase (Standard: `16`, unterstützt Dezimalwerte wie `6.4`).
+  - `[AMPERES]`: Stromstärke pro Phase (Standard: `16.0`, unterstützt Dezimalwerte wie `6.4`).
   - `--power <WATTS>`: Dreiphasige Gesamtleistung (z. B. `11000`), die in Ampere umgerechnet wird.
 
 ---
 
 ### `disable [--force]`
-Entzieht der Wallbox die Ladefreigabe (schreibt `0` in Register `0x0014`), wodurch das Schütz abfällt und der Ladevorgang sofort beendet wird.
+Entzieht der Wallbox die Ladefreigabe, indem der Ladestrom auf `0.0 A` gesetzt wird (Registerwert `1000` / `0x03E8`). Dadurch fällt das Schütz ab und der Ladevorgang wird beendet.
 
 - **Optionen:**
   - `-f, --force`: Unterdrückt die Sicherheitsabfrage.
@@ -384,13 +384,13 @@ Führt eine kontinuierliche Abfrage im konfigurierten Intervall durch (z. B. all
   - `<topic>/status_description`: Textbeschreibung des Zustands
   - `<topic>/ev_connected`: Boolean (`true`/`false`)
   - `<topic>/configured_current`: Stromvorgabe in Ampere pro Phase
-  - `<topic>/enabled`: Boolean (`true`, wenn Strom $\ge 6\,\text{A}$)
+  - `<topic>/enabled`: Boolean (`true`, wenn Strom $\ge 6{,}0\,\text{A}$)
   - `<topic>/current_l1`, `current_l2`, `current_l3`: Phasenströme in Ampere
   - `<topic>/power`: Gesamt-Wirkleistung in Watt
   - `<topic>/JSON`: Vollständiges JSON-Messwertobjekt
 
 - **MQTT-Fernsteuerung (wenn `allow_control: true` in `mqtt.yaml`):**
-  - `<topic>/set/current`: Stromeinstellung in **Ampere pro Phase** (z. B. `16` oder `0`). Gedeckelt durch `max_current`.
+  - `<topic>/set/current`: Stromeinstellung in **Ampere pro Phase** (z. B. `16.0` oder `0.0`). Gedeckelt durch `max_current`.
   - `<topic>/set/power`: Leistungseinstellung in **Watt für 3 Phasen** (z. B. `11000` oder `0`). Gedeckelt durch `max_current`.
   - `<topic>/set/enable`: `"true"` (aktiviert das Laden mit `max_current` pro Phase) oder `"false"` (Ladestopp).
   - `<topic>/set/wake_up`: `"true"` (führt Wake-Up-Sequenz E0 -> A1 aus).

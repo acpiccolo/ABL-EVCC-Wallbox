@@ -1,114 +1,82 @@
-use anyhow::{Context, Result};
-use paho_mqtt::{Client, ConnectOptionsBuilder, CreateOptionsBuilder};
+use abl_evcc_lib::{protocol, tokio_async::AsyncAsciiClient};
+use anyhow::{bail, Context, Result};
+use rumqttc::{AsyncClient, Event, Incoming, LastWill, MqttOptions, QoS, Transport};
 use serde::Deserialize;
-use std::{
-    fmt,
-    sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
-};
+use std::{fmt, time::Duration};
+use tokio::sync::{mpsc, watch};
 
 #[derive(Deserialize, Clone)]
 pub struct MqttConfig {
-    pub uri: String,
+    #[serde(default = "MqttConfig::default_host")]
+    pub host: String,
+    #[serde(default = "MqttConfig::default_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub tls: bool,
     pub username: Option<String>,
     pub password: Option<String>,
     #[serde(default = "MqttConfig::default_topic")]
     pub topic: String,
-    #[serde(default = "MqttConfig::default_qos")]
-    pub qos: i32,
-    /// Allow controlling the wallbox via MQTT subscriptions (default: false)
-    #[serde(default = "MqttConfig::default_allow_control")]
-    pub allow_control: bool,
-    /// Maximum charging current allowed via MQTT in Amperes per phase (default: 1.0A)
-    #[serde(default = "MqttConfig::default_max_current")]
-    pub max_current: f32,
     #[serde(default = "MqttConfig::default_client_id")]
     pub client_id: String,
-    #[serde(
-        default = "MqttConfig::default_operation_timeout",
-        with = "humantime_serde"
-    )]
-    pub operation_timeout: Duration,
-    #[serde(
-        default = "MqttConfig::default_keep_alive_interval",
-        with = "humantime_serde"
-    )]
-    pub keep_alive_interval: Duration,
-    #[serde(
-        default = "MqttConfig::default_auto_reconnect_interval_min",
-        with = "humantime_serde"
-    )]
-    pub auto_reconnect_interval_min: Duration,
-    #[serde(
-        default = "MqttConfig::default_auto_reconnect_interval_max",
-        with = "humantime_serde"
-    )]
-    pub auto_reconnect_interval_max: Duration,
+    #[serde(default = "MqttConfig::default_qos")]
+    pub qos: u8,
+    #[serde(default = "MqttConfig::default_keep_alive_secs")]
+    pub keep_alive_secs: u64,
+    #[serde(default)]
+    pub allow_control: bool,
+    #[serde(default)]
+    pub allow_reset: bool,
+    #[serde(default = "MqttConfig::default_max_current")]
+    pub max_current: f32,
 }
 
 impl fmt::Debug for MqttConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MqttConfig")
-            .field("uri", &self.uri)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("tls", &self.tls)
             .field("username", &self.username)
             .field("password", &self.password.as_ref().map(|_| "********"))
             .field("topic", &self.topic)
-            .field("qos", &self.qos)
             .field("client_id", &self.client_id)
-            .field("operation_timeout", &self.operation_timeout)
-            .field("keep_alive_interval", &self.keep_alive_interval)
-            .field(
-                "auto_reconnect_interval_min",
-                &self.auto_reconnect_interval_min,
-            )
-            .field(
-                "auto_reconnect_interval_max",
-                &self.auto_reconnect_interval_max,
-            )
+            .field("qos", &self.qos)
+            .field("keep_alive_secs", &self.keep_alive_secs)
+            .field("allow_control", &self.allow_control)
+            .field("allow_reset", &self.allow_reset)
+            .field("max_current", &self.max_current)
             .finish()
     }
 }
 
 impl MqttConfig {
+    fn default_host() -> String {
+        "localhost".into()
+    }
+
+    fn default_port() -> u16 {
+        1883
+    }
+
     fn default_topic() -> String {
         "abl-evcc".into()
     }
 
-    fn default_qos() -> i32 {
+    fn default_client_id() -> String {
+        format!("abl-evcc-{}", std::process::id())
+    }
+
+    fn default_qos() -> u8 {
         0
     }
 
-    fn default_allow_control() -> bool {
-        false
+    fn default_keep_alive_secs() -> u64 {
+        30
     }
 
     fn default_max_current() -> f32 {
         1.0
-    }
-
-    fn generate_random_string(len: usize) -> String {
-        use rand::distr::{Alphanumeric, SampleString};
-        Alphanumeric.sample_string(&mut rand::rng(), len)
-    }
-
-    fn default_client_id() -> String {
-        format!("abl-evcc-{}", Self::generate_random_string(8))
-    }
-
-    fn default_operation_timeout() -> Duration {
-        Duration::from_secs(10)
-    }
-
-    fn default_keep_alive_interval() -> Duration {
-        Duration::from_secs(30)
-    }
-
-    fn default_auto_reconnect_interval_min() -> Duration {
-        Duration::from_secs(1)
-    }
-
-    fn default_auto_reconnect_interval_max() -> Duration {
-        Duration::from_secs(30)
     }
 
     pub const DEFAULT_CONFIG_FILE: &str = "mqtt.yaml";
@@ -121,317 +89,411 @@ impl MqttConfig {
             format!("Cannot read MQTT config from file: {:?}", config_file_path)
         })?;
 
-        // Override settings with environment variables if set
-        if let Ok(env_uri) = std::env::var("MQTT_URI") {
-            config.uri = env_uri;
-        }
-        if let Ok(env_user) = std::env::var("MQTT_USERNAME") {
-            config.username = Some(env_user);
-        }
-        if let Ok(env_pass) = std::env::var("MQTT_PASSWORD") {
-            config.password = Some(env_pass);
-        }
-        if let Ok(env_topic) = std::env::var("MQTT_TOPIC") {
-            config.topic = env_topic;
-        }
-        if let Ok(env_client_id) = std::env::var("MQTT_CLIENT_ID") {
-            config.client_id = env_client_id;
-        }
-        if let Ok(env_ctrl) = std::env::var("MQTT_ALLOW_CONTROL") {
-            if let Ok(val) = env_ctrl.parse::<bool>() {
-                config.allow_control = val;
-            }
-        }
-        if let Ok(env_max) = std::env::var("MQTT_MAX_CURRENT") {
-            if let Ok(val) = env_max.parse::<f32>() {
-                config.max_current = val;
-            }
-        }
-
-        Ok(config)
-    }
-
-    pub fn create_client(&self) -> Result<Client> {
-        let create_opts = CreateOptionsBuilder::new()
-            .server_uri(&self.uri)
-            .client_id(&self.client_id)
-            .persistence(None)
-            .finalize();
-
-        let mut client = Client::new(create_opts)
-            .with_context(|| format!("Error creating MQTT client for server: {}", self.uri))?;
-
-        client.set_timeout(self.operation_timeout);
-
-        let mut conn_builder = ConnectOptionsBuilder::new();
-        conn_builder
-            .keep_alive_interval(self.keep_alive_interval)
-            .clean_session(true)
-            .automatic_reconnect(
-                self.auto_reconnect_interval_min,
-                self.auto_reconnect_interval_max,
-            );
-
-        if let Some(user_name_str) = &self.username {
-            conn_builder.user_name(user_name_str.as_str());
-        }
-        if let Some(password_str) = &self.password {
-            conn_builder.password(password_str.as_str());
-        }
-        let conn_opts = conn_builder.finalize();
-
-        log::info!(
-            "Attempting to connect to MQTT broker: {} with client_id: {}",
-            self.uri,
-            self.client_id
-        );
-
-        let max_retries = 5;
-        let mut retry_count = 0;
-        let retry_delay = Duration::from_secs(2);
-
-        loop {
-            match client.connect(conn_opts.clone()) {
-                Ok(_) => {
-                    log::info!("Connected to MQTT broker.");
-                    break;
+        macro_rules! env_override {
+            ($name:literal, $field:ident, $type:ty) => {
+                if let Ok(value) = std::env::var($name) {
+                    config.$field = value.parse::<$type>().with_context(|| {
+                        format!("Invalid value for environment variable {}", $name)
+                    })?;
                 }
-                Err(e) => {
-                    retry_count += 1;
-                    if retry_count >= max_retries {
-                        return Err(e).with_context(|| {
-                            format!("Failed to connect to MQTT broker after {max_retries} attempts")
-                        });
-                    }
-                    log::warn!(
-                        "Failed to connect to MQTT broker ({e}). Retrying in {retry_delay:?} ({retry_count}/{max_retries})..."
-                    );
-                    std::thread::sleep(retry_delay);
-                }
-            }
-        }
-
-        Ok(client)
-    }
-}
-
-pub struct MqttPublisher {
-    client: Client,
-    topic: String,
-    qos: i32,
-    allow_control: bool,
-    max_current: f32,
-    consumer: Option<paho_mqtt::SyncReceiver<Option<paho_mqtt::Message>>>,
-    was_disconnected: AtomicBool,
-}
-
-impl MqttPublisher {
-    pub fn new(config_file: &str) -> Result<Self> {
-        let config = MqttConfig::load(config_file)?;
-        let client = config.create_client()?;
-
-        let consumer = if config.allow_control {
-            log::info!("MQTT remote control is ENABLED. Setting up consumer...");
-            let rx = client.start_consuming();
-            let sub_topic = format!("{}/set/#", config.topic);
-            log::info!("Subscribing to command topic: {sub_topic}");
-            client
-                .subscribe(&sub_topic, config.qos)
-                .with_context(|| format!("Failed to subscribe to {sub_topic}"))?;
-            Some(rx)
-        } else {
-            log::info!("MQTT remote control is disabled (read-only mode).");
-            None
-        };
-
-        Ok(Self {
-            client,
-            topic: config.topic,
-            qos: config.qos,
-            allow_control: config.allow_control,
-            max_current: config.max_current,
-            consumer,
-            was_disconnected: AtomicBool::new(false),
-        })
-    }
-
-    pub fn allow_control(&self) -> bool {
-        self.allow_control
-    }
-
-    /// Check for incoming control messages without blocking.
-    pub fn check_incoming_messages(
-        &self,
-        wallbox: &mut abl_evcc_lib::tokio_sync::AsciiClient,
-    ) -> Result<()> {
-        let Some(consumer) = &self.consumer else {
-            return Ok(());
-        };
-
-        while let Ok(Some(msg)) = consumer.try_recv() {
-            let topic = msg.topic();
-            let payload = msg.payload_str();
-            log::info!("Received MQTT command on topic '{}': '{}'", topic, payload);
-
-            let prefix = format!("{}/set/", self.topic);
-            if let Some(cmd) = topic.strip_prefix(&prefix) {
-                match cmd {
-                    "current" => {
-                        if let Ok(mut amps) = payload.trim().parse::<f32>() {
-                            if amps > 0.0 && amps > self.max_current {
-                                log::warn!(
-                                    "Requested current {:.1}A per phase exceeds configured MQTT max_current limit ({:.1}A per phase). Capping to {:.1}A.",
-                                    amps, self.max_current, self.max_current
-                                );
-                                amps = self.max_current;
-                            }
-                            if amps == 0.0 || (6.0..=80.0).contains(&amps) {
-                                log::info!("Applying MQTT current setting: {:.1}A per phase", amps);
-                                if let Err(e) = wallbox.set_current(amps) {
-                                    log::error!("Failed to set current via MQTT: {e}");
-                                }
-                            } else {
-                                log::warn!("Current value {:.1}A per phase is out of EVCC2 range (0 or 6..=80A)", amps);
-                            }
-                        }
-                    }
-                    "power" => {
-                        if let Ok(watts) = payload.trim().parse::<u32>() {
-                            let mut amps = abl_evcc_lib::protocol::power_watts_to_amperes(watts);
-                            if amps > 0.0 && amps > self.max_current {
-                                log::warn!(
-                                    "Requested power {}W converts to {:.1}A per phase, which exceeds MQTT max_current limit ({:.1}A per phase). Capping to {:.1}A.",
-                                    watts, amps, self.max_current, self.max_current
-                                );
-                                amps = self.max_current;
-                            }
-                            if amps == 0.0 || (6.0..=80.0).contains(&amps) {
-                                log::info!(
-                                    "Applying MQTT power setting: {}W -> {:.1}A per phase",
-                                    watts,
-                                    amps
-                                );
-                                if let Err(e) = wallbox.set_current(amps) {
-                                    log::error!("Failed to set power via MQTT: {e}");
-                                }
-                            } else {
-                                log::warn!("Power value {}W converted to {:.1}A per phase, which is out of range (0 or 6..=80A)", watts, amps);
-                            }
-                        }
-                    }
-                    "enable" => {
-                        let text = payload.trim().to_lowercase();
-                        if text == "true" || text == "1" || text == "on" {
-                            let enable_amps = self.max_current;
-                            log::info!("Enabling charging via MQTT at configured max_current: {:.1}A per phase", enable_amps);
-                            if enable_amps == 0.0 || (6.0..=80.0).contains(&enable_amps) {
-                                if let Err(e) = wallbox.enable(Some(enable_amps)) {
-                                    log::error!("Failed to enable charging via MQTT: {e}");
-                                }
-                            } else {
-                                log::warn!("Configured max_current ({:.1}A) is below minimum 6A required to enable charging", enable_amps);
-                            }
-                        } else if text == "false" || text == "0" || text == "off" {
-                            log::info!("Disabling charging via MQTT");
-                            if let Err(e) = wallbox.disable() {
-                                log::error!("Failed to disable charging via MQTT: {e}");
-                            }
-                        }
-                    }
-                    "wake_up" => {
-                        let text = payload.trim().to_lowercase();
-                        if text == "true" || text == "1" {
-                            log::info!("Triggering wake-up sequence via MQTT");
-                            if let Err(e) = wallbox.wake_up() {
-                                log::error!("Failed to trigger wake-up via MQTT: {e}");
-                            }
-                        }
-                    }
-                    "reset" => {
-                        let text = payload.trim().to_lowercase();
-                        if text == "true" || text == "1" {
-                            log::info!("Triggering controller reset via MQTT");
-                            if let Err(e) = wallbox.reset() {
-                                log::error!("Failed to trigger reset via MQTT: {e}");
-                            }
-                        }
-                    }
-                    other => {
-                        log::warn!("Unknown MQTT command topic: {}", other);
-                    }
-                }
-            }
-        }
-
-        Ok(())
-    }
-
-    pub fn publish_measurements(
-        &self,
-        meas: &abl_evcc_lib::protocol::Evcc2Measurements,
-        firmware: Option<&abl_evcc_lib::protocol::Evcc2Firmware>,
-        no_json: bool,
-    ) -> Result<()> {
-        if !self.client.is_connected() {
-            if !self.was_disconnected.swap(true, Ordering::SeqCst) {
-                log::warn!(
-                    "MQTT connection lost! Automatic reconnect is active in the background..."
-                );
-            }
-            return Ok(());
-        }
-
-        if self.was_disconnected.swap(false, Ordering::SeqCst) {
-            log::info!("MQTT connection re-established successfully.");
-        }
-
-        macro_rules! pub_msg {
-            ($label:expr, $val:expr) => {
-                self.client
-                    .publish(paho_mqtt::Message::new(
-                        format!("{}/{}", self.topic, $label),
-                        $val.to_string(),
-                        self.qos,
-                    ))
-                    .with_context(|| "Cannot publish MQTT message")?;
             };
         }
 
-        pub_msg!("status", meas.status.as_char());
-        pub_msg!("status_code", format!("{:#04X}", meas.status.raw_code()));
-        pub_msg!("status_description", meas.status.description());
-        pub_msg!("ev_connected", meas.ev_connected);
-        pub_msg!("configured_current", format!("{:.1}", meas.configured_current_amperes));
-        pub_msg!("enabled", meas.configured_current_amperes >= 6.0);
-        pub_msg!("current_l1", meas.current_l1_amperes);
-        pub_msg!("current_l2", meas.current_l2_amperes);
-        pub_msg!("current_l3", meas.current_l3_amperes);
-        pub_msg!("power", meas.total_power_watts);
-
-        if let Some(fw) = firmware {
-            pub_msg!("firmware_revision", fw.firmware_revision());
-            pub_msg!("pcba_version", fw.pcba_version);
+        env_override!("MQTT_HOST", host, String);
+        env_override!("MQTT_PORT", port, u16);
+        env_override!("MQTT_TLS", tls, bool);
+        env_override!("MQTT_TOPIC", topic, String);
+        env_override!("MQTT_CLIENT_ID", client_id, String);
+        env_override!("MQTT_QOS", qos, u8);
+        env_override!("MQTT_KEEP_ALIVE_SECS", keep_alive_secs, u64);
+        env_override!("MQTT_ALLOW_CONTROL", allow_control, bool);
+        env_override!("MQTT_ALLOW_RESET", allow_reset, bool);
+        env_override!("MQTT_MAX_CURRENT", max_current, f32);
+        if let Ok(value) = std::env::var("MQTT_USERNAME") {
+            config.username = Some(value);
+        }
+        if let Ok(value) = std::env::var("MQTT_PASSWORD") {
+            config.password = Some(value);
         }
 
+        if config.host.is_empty() {
+            bail!("MQTT host must not be empty");
+        }
+        if !config.max_current.is_finite() || config.max_current < 0.0 {
+            bail!("MQTT max_current must be a finite, non-negative value");
+        }
+        Ok(config)
+    }
+
+    fn qos(&self) -> Result<QoS> {
+        match self.qos {
+            0 => Ok(QoS::AtMostOnce),
+            1 => Ok(QoS::AtLeastOnce),
+            2 => Ok(QoS::ExactlyOnce),
+            other => bail!("MQTT QoS must be 0, 1, or 2, got {other}"),
+        }
+    }
+
+    pub fn create_client(&self) -> Result<(AsyncClient, rumqttc::EventLoop)> {
+        let mut options = MqttOptions::new(&self.client_id, &self.host, self.port);
+        options.set_keep_alive(Duration::from_secs(self.keep_alive_secs));
+        options.set_last_will(LastWill::new(
+            format!("{}/availability", self.topic),
+            "offline",
+            QoS::AtLeastOnce,
+            true,
+        ));
+        if self.username.is_some() || self.password.is_some() {
+            options.set_credentials(
+                self.username.as_deref().unwrap_or_default(),
+                self.password.as_deref().unwrap_or_default(),
+            );
+        }
+        if self.tls {
+            options.set_transport(Transport::tls_with_default_config());
+        }
+        Ok(AsyncClient::new(options, 32))
+    }
+}
+
+pub struct IncomingMessage {
+    pub topic: String,
+    pub payload: Vec<u8>,
+}
+
+pub struct MqttPublisher {
+    client: AsyncClient,
+    topic: String,
+    availability_topic: String,
+    qos: QoS,
+    max_current: f32,
+    allow_reset: bool,
+    event_task: tokio::task::JoinHandle<()>,
+}
+
+impl MqttPublisher {
+    pub async fn new(
+        config_file: &str,
+    ) -> Result<(
+        Self,
+        mpsc::Receiver<IncomingMessage>,
+        watch::Receiver<Option<bool>>,
+    )> {
+        let config = MqttConfig::load(config_file)?;
+        let qos = config.qos()?;
+        let (client, mut eventloop) = config.create_client()?;
+        let (sender, receiver) = mpsc::channel(32);
+        let availability_topic = format!("{}/availability", config.topic);
+        let (connection_sender, connection_receiver) = watch::channel(None);
+
+        let event_task = tokio::spawn(async move {
+            loop {
+                match eventloop.poll().await {
+                    Ok(Event::Incoming(Incoming::ConnAck(_))) => {
+                        connection_sender.send_replace(Some(true));
+                    }
+                    Ok(Event::Incoming(Incoming::Publish(publish))) => {
+                        let message = IncomingMessage {
+                            topic: publish.topic,
+                            payload: publish.payload.to_vec(),
+                        };
+                        if sender.send(message).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        connection_sender.send_replace(Some(false));
+                        log::warn!("MQTT connection error: {error}; reconnecting");
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                }
+            }
+        });
+
+        log::info!(
+            "Connecting to MQTT broker {}:{} (TLS: {}, client_id: {})",
+            config.host,
+            config.port,
+            config.tls,
+            config.client_id
+        );
+        if config.allow_control {
+            let sub_topic = format!("{}/set/#", config.topic);
+            client
+                .subscribe(&sub_topic, qos)
+                .await
+                .with_context(|| format!("Failed to subscribe to {sub_topic}"))?;
+        } else if config.allow_reset {
+            let sub_topic = format!("{}/set/reset", config.topic);
+            client
+                .subscribe(&sub_topic, qos)
+                .await
+                .with_context(|| format!("Failed to subscribe to {sub_topic}"))?;
+        } else {
+            log::info!("MQTT remote control and reset are disabled (read-only mode).");
+        }
+
+        Ok((
+            Self {
+                client,
+                topic: config.topic,
+                availability_topic,
+                qos,
+                max_current: config.max_current,
+                allow_reset: config.allow_reset,
+                event_task,
+            },
+            receiver,
+            connection_receiver,
+        ))
+    }
+
+    pub async fn publish_mqtt_availability(&self, online: bool) -> Result<()> {
+        let payload = if online { "online" } else { "offline" };
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            self.client.publish(
+                self.availability_topic.clone(),
+                QoS::AtLeastOnce,
+                true,
+                payload,
+            ),
+        )
+        .await
+        .context("Timed out queuing MQTT daemon availability")?
+        .context("Cannot publish MQTT daemon availability")
+    }
+
+    pub async fn publish_wallbox_availability(&self, available: Option<bool>) -> Result<()> {
+        let payload = match available {
+            Some(true) => "true",
+            Some(false) => "false",
+            None => "unknown",
+        };
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            self.client.publish(
+                format!("{}/wallbox_available", self.topic),
+                QoS::AtLeastOnce,
+                true,
+                payload,
+            ),
+        )
+        .await
+        .context("Timed out queuing MQTT wallbox availability")?
+        .context("Cannot publish MQTT wallbox availability")
+    }
+
+    pub async fn handle_message(
+        &self,
+        message: IncomingMessage,
+        wallbox: &mut AsyncAsciiClient,
+    ) -> bool {
+        let payload = String::from_utf8_lossy(&message.payload);
+        log::info!(
+            "Received MQTT command on topic '{}': '{}'",
+            message.topic,
+            payload
+        );
+
+        let prefix = format!("{}/set/", self.topic);
+        let Some(command) = message.topic.strip_prefix(&prefix) else {
+            return false;
+        };
+        let result = match command {
+            "current" => {
+                if let Ok(mut amps) = payload.trim().parse::<f32>() {
+                    if amps > 0.0 && amps > self.max_current {
+                        log::warn!(
+                            "Requested current {:.1}A exceeds MQTT max_current {:.1}A; capping",
+                            amps,
+                            self.max_current
+                        );
+                        amps = self.max_current;
+                    }
+                    if amps == 0.0 || (6.0..=80.0).contains(&amps) {
+                        wallbox.set_current(amps).await
+                    } else {
+                        log::warn!("Current {:.1}A is outside EVCC2 range (0 or 6..=80A)", amps);
+                        return false;
+                    }
+                } else {
+                    log::warn!("Invalid MQTT current payload: {payload}");
+                    return false;
+                }
+            }
+            "power" => {
+                if let Ok(watts) = payload.trim().parse::<u32>() {
+                    let mut amps = protocol::power_watts_to_amperes(watts);
+                    if amps > 0.0 && amps > self.max_current {
+                        log::warn!(
+                            "Requested power {watts}W exceeds MQTT max_current {:.1}A; capping",
+                            self.max_current
+                        );
+                        amps = self.max_current;
+                    }
+                    if amps == 0.0 || (6.0..=80.0).contains(&amps) {
+                        wallbox.set_current(amps).await
+                    } else {
+                        log::warn!(
+                            "Power {watts}W converts to out-of-range current {:.1}A",
+                            amps
+                        );
+                        return false;
+                    }
+                } else {
+                    log::warn!("Invalid MQTT power payload: {payload}");
+                    return false;
+                }
+            }
+            "enable" => match payload.trim().to_ascii_lowercase().as_str() {
+                "true" | "1" | "on" => {
+                    if (6.0..=80.0).contains(&self.max_current) {
+                        wallbox.enable(Some(self.max_current)).await
+                    } else {
+                        log::warn!(
+                            "MQTT max_current {:.1}A is below the minimum 6A required to enable charging",
+                            self.max_current
+                        );
+                        return false;
+                    }
+                }
+                "false" | "0" | "off" => wallbox.disable().await,
+                _ => {
+                    log::warn!("Invalid MQTT enable payload: {payload}");
+                    return false;
+                }
+            },
+            "wake_up" => {
+                if matches!(payload.trim().to_ascii_lowercase().as_str(), "true" | "1") {
+                    wallbox.wake_up().await
+                } else {
+                    return false;
+                }
+            }
+            "reset" => {
+                if !self.allow_reset {
+                    log::warn!(
+                        "MQTT reset command is disabled; set allow_reset: true to enable it"
+                    );
+                    return false;
+                }
+                if matches!(payload.trim().to_ascii_lowercase().as_str(), "true" | "1") {
+                    wallbox.reset().await
+                } else {
+                    return false;
+                }
+            }
+            other => {
+                log::warn!("Unknown MQTT command topic: {other}");
+                return false;
+            }
+        };
+        if let Err(error) = result {
+            log::error!("Failed to execute MQTT command '{command}': {error}");
+            return true;
+        }
+        false
+    }
+
+    pub async fn publish_measurements(
+        &self,
+        measurements: &protocol::Evcc2Measurements,
+        firmware: Option<&protocol::Evcc2Firmware>,
+        no_json: bool,
+    ) -> Result<()> {
+        macro_rules! publish {
+            ($label:expr, $value:expr) => {
+                self.client
+                    .publish(
+                        format!("{}/{}", self.topic, $label),
+                        self.qos,
+                        false,
+                        $value.to_string(),
+                    )
+                    .await
+                    .with_context(|| format!("Cannot publish MQTT topic {}", $label))?;
+            };
+        }
+
+        publish!("status", measurements.status.as_char());
+        publish!(
+            "status_code",
+            format!("{:#04X}", measurements.status.raw_code())
+        );
+        publish!("status_description", measurements.status.description());
+        publish!("ev_connected", measurements.ev_connected);
+        publish!(
+            "configured_current",
+            format!("{:.1}", measurements.configured_current_amperes)
+        );
+        publish!("enabled", measurements.configured_current_amperes >= 6.0);
+        publish!("current_l1", measurements.current_l1_amperes);
+        publish!("current_l2", measurements.current_l2_amperes);
+        publish!("current_l3", measurements.current_l3_amperes);
+        publish!("power", measurements.total_power_watts);
+        if let Some(firmware) = firmware {
+            publish!("firmware_revision", firmware.firmware_revision());
+            publish!("pcba_version", firmware.pcba_version);
+        }
         if !no_json {
-            let payload = serde_json::to_string(meas)?;
-            let msg = paho_mqtt::Message::new(format!("{}/JSON", self.topic), payload, self.qos);
             self.client
-                .publish(msg)
-                .with_context(|| "Cannot publish MQTT message")?;
+                .publish(
+                    format!("{}/JSON", self.topic),
+                    self.qos,
+                    false,
+                    serde_json::to_string(measurements)?,
+                )
+                .await
+                .context("Cannot publish MQTT JSON measurements")?;
         }
-
         Ok(())
     }
 
-    pub fn disconnect(&self) {
-        if self.client.is_connected() {
-            log::info!("Disconnecting from MQTT broker...");
-            if let Err(e) = self.client.disconnect(None) {
-                log::warn!("Failed to disconnect cleanly from MQTT broker: {e}");
-            } else {
-                log::info!("Disconnected cleanly from MQTT broker.");
-            }
+    pub async fn disconnect(self) {
+        if let Err(error) = self.publish_mqtt_availability(false).await {
+            log::warn!("Failed to publish MQTT daemon offline state: {error}");
         }
+        match tokio::time::timeout(Duration::from_secs(1), self.client.disconnect()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => log::warn!("Failed to disconnect cleanly from MQTT broker: {error}"),
+            Err(_) => log::warn!("Timed out while disconnecting from MQTT broker."),
+        }
+        self.event_task.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_uses_rumqttc_defaults() {
+        let config: MqttConfig = yaml_serde::from_str("topic: test/wallbox").unwrap();
+        assert_eq!(config.host, "localhost");
+        assert_eq!(config.port, 1883);
+        assert!(!config.tls);
+        assert_eq!(config.topic, "test/wallbox");
+        assert_eq!(config.qos, 0);
+        assert_eq!(config.keep_alive_secs, 30);
+        assert!(!config.allow_control);
+        assert!(!config.allow_reset);
+        assert_eq!(config.max_current, 1.0);
+        assert_eq!(config.qos().unwrap(), QoS::AtMostOnce);
+    }
+
+    #[test]
+    fn config_allows_reset_independently_of_control() {
+        let config: MqttConfig =
+            yaml_serde::from_str("allow_control: false\nallow_reset: true").unwrap();
+        assert!(!config.allow_control);
+        assert!(config.allow_reset);
+    }
+
+    #[test]
+    fn config_rejects_invalid_qos() {
+        let config: MqttConfig = yaml_serde::from_str("qos: 3").unwrap();
+        assert!(config.qos().is_err());
     }
 }

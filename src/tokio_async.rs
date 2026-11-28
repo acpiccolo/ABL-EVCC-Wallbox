@@ -4,8 +4,9 @@
 //! supporting both direct TCP connections and asynchronous serial ports (`tokio_serial::SerialStream`).
 
 use crate::protocol::{
-    amperes_to_evcc2_duty_cycle, decode_ascii_frame, encode_ascii_frame, evcc2_registers, power_watts_to_amperes,
-    Evcc2Firmware, Evcc2Measurements, Evcc2ModbusSettings, Evcc2Status, Evcc2SystemFlags,
+    amperes_to_evcc2_duty_cycle, decode_ascii_frame, encode_ascii_frame, evcc2_registers,
+    power_watts_to_amperes, Evcc2Firmware, Evcc2Measurements, Evcc2ModbusSettings, Evcc2Status,
+    Evcc2SystemFlags,
 };
 use anyhow::{bail, Context, Result};
 use std::{
@@ -23,6 +24,17 @@ use tokio_serial::SerialStream;
 enum AsyncAsciiTransport {
     Tcp(TcpStream),
     Serial(SerialStream),
+}
+
+#[derive(Debug, Clone)]
+enum ReconnectConfig {
+    Tcp(SocketAddr),
+    Serial {
+        device: String,
+        baud_rate: u32,
+        parity: tokio_serial::Parity,
+        stop_bits: tokio_serial::StopBits,
+    },
 }
 
 impl AsyncRead for AsyncAsciiTransport {
@@ -72,6 +84,7 @@ pub struct AsyncAsciiClient {
     slave_id: u8,
     delay: Duration,
     timeout: Duration,
+    reconnect_config: Option<ReconnectConfig>,
 }
 
 impl AsyncAsciiClient {
@@ -87,6 +100,7 @@ impl AsyncAsciiClient {
             slave_id,
             delay,
             timeout,
+            reconnect_config: None,
         }
     }
 
@@ -97,6 +111,7 @@ impl AsyncAsciiClient {
             slave_id,
             delay,
             timeout,
+            reconnect_config: None,
         }
     }
 
@@ -115,7 +130,9 @@ impl AsyncAsciiClient {
             .with_context(|| format!("Connection timed out to async TCP server {tcp_addr}"))?
             .with_context(|| format!("Failed to connect to async TCP server {tcp_addr}"))?;
 
-        Ok(Self::from_tcp(stream, slave_id, timeout, delay))
+        let mut client = Self::from_tcp(stream, slave_id, timeout, delay);
+        client.reconnect_config = Some(ReconnectConfig::Tcp(socket_addr));
+        Ok(client)
     }
 
     /// Connect via asynchronous serial port with explicit timeout (e.g. `/dev/ttyUSB0`, 38400 8E1).
@@ -135,7 +152,54 @@ impl AsyncAsciiClient {
         let stream = SerialStream::open(&builder)
             .with_context(|| format!("Failed to open async serial port {device}"))?;
 
-        Ok(Self::from_serial(stream, slave_id, timeout, delay))
+        let mut client = Self::from_serial(stream, slave_id, timeout, delay);
+        client.reconnect_config = Some(ReconnectConfig::Serial {
+            device: device.to_owned(),
+            baud_rate,
+            parity,
+            stop_bits,
+        });
+        Ok(client)
+    }
+
+    /// Reopen the TCP or serial connection created by [`connect_tcp`](Self::connect_tcp) or
+    /// [`connect_serial`](Self::connect_serial).
+    ///
+    /// Clients created from an already-open stream with [`from_tcp`](Self::from_tcp) or
+    /// [`from_serial`](Self::from_serial) do not retain connection details and cannot reconnect.
+    pub async fn reconnect(&mut self) -> Result<()> {
+        let connection = self
+            .reconnect_config
+            .clone()
+            .context("Cannot reconnect a client created from an existing stream")?;
+
+        let transport = match connection {
+            ReconnectConfig::Tcp(address) => {
+                let stream = tokio::time::timeout(self.timeout, TcpStream::connect(address))
+                    .await
+                    .with_context(|| format!("Connection timed out to async TCP server {address}"))?
+                    .with_context(|| {
+                        format!("Failed to reconnect to async TCP server {address}")
+                    })?;
+                AsyncAsciiTransport::Tcp(stream)
+            }
+            ReconnectConfig::Serial {
+                device,
+                baud_rate,
+                parity,
+                stop_bits,
+            } => {
+                let builder = tokio_serial::new(&device, baud_rate)
+                    .parity(parity)
+                    .stop_bits(stop_bits)
+                    .data_bits(tokio_serial::DataBits::Eight);
+                let stream = SerialStream::open(&builder)
+                    .with_context(|| format!("Failed to reopen async serial port {device}"))?;
+                AsyncAsciiTransport::Serial(stream)
+            }
+        };
+        self.reader = BufReader::new(transport);
+        Ok(())
     }
 
     /// Returns the currently configured slave ID.

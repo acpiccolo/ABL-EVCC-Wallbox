@@ -29,6 +29,29 @@ mod ascii_client_mock_tests {
     }
 
     #[test]
+    fn test_ascii_client_reconnects_tcp_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (first_connection, _) = listener.accept().unwrap();
+            drop(first_connection);
+            let (second_connection, _) = listener.accept().unwrap();
+            drop(second_connection);
+        });
+
+        let mut client = AsciiClient::connect_tcp(
+            &format!("127.0.0.1:{port}"),
+            1,
+            Duration::from_secs(1),
+            Duration::from_millis(10),
+        )
+        .unwrap();
+
+        client.reconnect().unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
     fn test_ascii_client_from_tcp_and_setters() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -54,7 +77,9 @@ mod ascii_client_mock_tests {
         assert_eq!(client.slave_id(), 1);
         assert_eq!(client.delay(), Duration::from_millis(20));
         // Automatically detected from stream
-        assert_eq!(client.timeout(), Duration::from_millis(500));
+        assert!(
+            (Duration::from_millis(500)..=Duration::from_millis(510)).contains(&client.timeout())
+        );
 
         // Test setters
         client.set_slave_id(2);

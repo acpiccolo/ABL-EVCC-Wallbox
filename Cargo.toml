@@ -19,21 +19,18 @@ required-features = ["bin-dependencies"]
 default = ["bin-dependencies"]
 bin-dependencies = [
     "serde",
-    "tokio-sync",
+    "tokio-async",
     "clap/derive",
     "dep:clap-verbosity-flag",
     "dep:flexi_logger",
     "dep:humantime",
-    "dep:paho-mqtt",
+    "dep:rumqttc",
     "dep:serde_json",
     "dep:yaml_serde",
-    "dep:rand",
-    "dep:humantime-serde",
-    "dep:ctrlc",
 ]
 serde = ["dep:serde"]
 tokio-sync = []
-tokio-async = ["tokio/io-util", "tokio/net", "tokio/time"]
+tokio-async = ["dep:tokio", "tokio/io-std", "tokio/io-util", "tokio/macros", "tokio/net", "tokio/rt-multi-thread", "tokio/signal", "tokio/time"]
 
 [dependencies]
 thiserror = "2"
@@ -44,13 +41,10 @@ clap = { version = "4", optional = true }
 clap-verbosity-flag = { version = "3", optional = true }
 flexi_logger = { version = "0.32", optional = true }
 humantime = { version = "2", optional = true }
-paho-mqtt = { version = "0.14", optional = true }
+rumqttc = { version = "0.25", features = ["use-rustls"], optional = true }
 serde_json = { version = "1", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 yaml_serde = { version = "0.10", optional = true }
-rand = { version = "0.10", optional = true }
-humantime-serde = { version = "1", optional = true }
-ctrlc = { version = "3.4", optional = true }
 tokio = { version = "1", features = ["sync"], default-features = false, optional = true }
 
 [dev-dependencies]

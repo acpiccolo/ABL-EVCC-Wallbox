@@ -30,6 +30,30 @@ mod async_client_tests {
     }
 
     #[tokio::test]
+    async fn test_async_client_reconnects_tcp_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (first_connection, _) = listener.accept().unwrap();
+            drop(first_connection);
+            let (second_connection, _) = listener.accept().unwrap();
+            drop(second_connection);
+        });
+
+        let mut client = AsyncAsciiClient::connect_tcp(
+            &format!("127.0.0.1:{port}"),
+            1,
+            Duration::from_secs(1),
+            Duration::from_millis(10),
+        )
+        .await
+        .unwrap();
+
+        client.reconnect().await.unwrap();
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
     async fn test_async_client_from_tcp_and_setters() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();

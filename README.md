@@ -57,7 +57,7 @@ For more detailed information, please refer to the official documentation and re
 |---|---|
 | **Nominal Voltage** | 230/400V AC (3~) |
 | **Operational Voltage** | 230V AC (1-phase) / 400V AC (3-phase) $\pm 10\%$ |
-| **Current Control Range** | 6A to 80A per phase (in 0.1% duty cycle steps) or 0A (disabled) |
+| **Current Control Range** | 6.0A to 80.0A per phase (in 0.1% duty cycle steps) or 0.0A (disabled) |
 | **Communication Protocol** | Modbus ASCII (request starts with `:`, reply starts with `>`, LRC checksum) |
 | **Baud Rates** | 9600, 19200, 38400 (Default), 57600 Bd |
 | **Data Format** | 8E1 (Default: Even parity, 8 data bits, 1 stop bit), 8N1, 8O1, 8N2 |
@@ -87,7 +87,6 @@ For more detailed information, please refer to the official documentation and re
 Ensure you have the following dependencies installed before proceeding:
 - **Rust and Cargo**: Install via [rustup](https://rustup.rs/)
 - **Git**: To clone the repository
-- A C compiler and linker
 
 ### Building from Source
 1. **Clone the repository**:
@@ -151,8 +150,8 @@ Configurable options:
 - **Watts (`set-power`) applies to 3 phases:**
   For a 3-phase power supply ($3 \times 230\,\text{V} = 690\,\text{V}$), the wattage is automatically converted to the corresponding current per phase:
   $$\text{Amperes per phase} = \frac{\text{power in watts}}{3 \times 230\,\text{V}}$$
-  - Example: `11,000 W` $\rightarrow$ `15.94 A` per phase (effective power $\approx 11,000\,\text{W}$)
-  - Example: `22,000 W` $\rightarrow$ `31.88 A` per phase (effective power $\approx 22,000\,\text{W}$)
+  - Example: `11,000 W` $\rightarrow$ `15.9 A` per phase (effective power $\approx 11,000\,\text{W}$)
+  - Example: `22,000 W` $\rightarrow$ `31.9 A` per phase (effective power $\approx 22,000\,\text{W}$)
   - Example: `0 W` $\rightarrow$ `0.0 A` (charging stopped)
 
 ---
@@ -182,16 +181,16 @@ abl-evcc tcp 192.168.3.128:8899 read-current
 
 #### Set Charging Current in Amperes per Phase (`set-current`)
 ```sh
-# Set limit to 16 Amperes per phase (or decimal value like 7.5):
+# Set limit to 16.0 Amperes per phase (or decimal value like 7.5):
 abl-evcc tcp 192.168.3.128:8899 set-current 7.5
 
-# Stop / halt charging (0 Amperes, prompts for confirmation unless -f / --force is given):
-abl-evcc tcp 192.168.3.128:8899 set-current 0 --force
+# Stop / halt charging (0.0 Amperes, prompts for confirmation unless -f / --force is given):
+abl-evcc tcp 192.168.3.128:8899 set-current 0.0 --force
 ```
 
 #### Set Charging Power in Watts for 3 Phases (`set-power`)
 ```sh
-# Set limit to 11000 Watts (3-phase, converts to 15.94A per phase):
+# Set limit to 11000 Watts (3-phase, converts to 15.9A per phase):
 abl-evcc tcp 192.168.3.128:8899 set-power 11000
 
 # Stop / halt charging (0 Watts, prompts for confirmation unless -f / --force is given):
@@ -200,8 +199,8 @@ abl-evcc tcp 192.168.3.128:8899 set-power 0 --force
 
 #### Enable / Disable Charging (`enable`, `disable`)
 ```sh
-# Enable at 16A per phase:
-abl-evcc tcp 192.168.3.128:8899 enable 16
+# Enable at 16.0A per phase:
+abl-evcc tcp 192.168.3.128:8899 enable 16.0
 
 # Enable specifying 3-phase power:
 abl-evcc tcp 192.168.3.128:8899 enable --power 11000
@@ -249,6 +248,11 @@ abl-evcc serial-scan --device /dev/ttyUSB0 --force
 
 You can also run the tool as a daemon that periodically polls the wallbox and publishes measurements to an MQTT broker, or logs them to the console.
 
+If wallbox communication is lost while the daemon is running, it retries the
+TCP or serial connection with an increasing delay (up to 30 seconds). Polling
+and MQTT control commands resume after reconnection; restarting the daemon is
+not normally required.
+
 - **Log to Console:**
   ```sh
   abl-evcc tcp 192.168.3.128:8899 daemon console
@@ -261,12 +265,14 @@ You can also run the tool as a daemon that periodically polls the wallbox and pu
   If `--mqtt-config` is omitted, `mqtt.yaml` is loaded from the current working directory.
 
 #### Published MQTT Topics:
+- `<topic>/availability`: Daemon-to-broker status (`online`/`offline`), retained with QoS 1; the broker publishes `offline` as the Last Will if the daemon disconnects unexpectedly.
+- `<topic>/wallbox_available`: Wallbox communication status (`true`/`false`/`unknown`), retained with QoS 1. Treat this value as stale whenever `<topic>/availability` is `offline`.
 - `<topic>/status`: State character (`A`, `B`, `C`, `D`, `E`, `F`)
 - `<topic>/status_code`: Hex code (`0x00A1`, `0x00B1`, `0x00C2`, etc.)
 - `<topic>/status_description`: Human-readable status description
 - `<topic>/ev_connected`: Boolean (`true`/`false`)
 - `<topic>/configured_current`: Configured charging current in Amperes per phase (Float, e.g. `16.0` or `7.5`)
-- `<topic>/enabled`: Boolean indicating if charging is active (`true` if current >= 6A)
+- `<topic>/enabled`: Boolean indicating if charging is active (`true` if current >= 6.0A)
 - `<topic>/current_l1`: Phase 1 current in Amperes
 - `<topic>/current_l2`: Phase 2 current in Amperes
 - `<topic>/current_l3`: Phase 3 current in Amperes
@@ -275,89 +281,43 @@ You can also run the tool as a daemon that periodically polls the wallbox and pu
 
 #### Bidirectional Control via MQTT:
 When `allow_control: true` is configured in `mqtt.yaml` (default: `false`), the daemon subscribes to `<topic>/set/#` and allows remote control:
-- `<topic>/set/current`: Sets maximum current in Amperes per phase (Float, e.g. `16`, `7.5`, or `0` to stop). Capped by `max_current`.
+- `<topic>/set/current`: Sets maximum current in Amperes per phase (Float, e.g. `16.0`, `7.5`, or `0.0` to stop). Capped by `max_current`.
 - `<topic>/set/power`: Sets 3-phase power in Watts (e.g. `11000` or `0` to stop). Converted directly to `f32` Amperes and capped by `max_current`.
 - `<topic>/set/enable`: Boolean (`true` / `on` to enable at `max_current`, `false` / `off` to disable).
 - `<topic>/set/wake_up`: Set to `true` / `1` to trigger vehicle wake-up sequence.
-- `<topic>/set/reset`: Set to `true` / `1` to restart the EVCC2 charge controller.
+- `<topic>/set/reset`: Set to `true` / `1` to restart the EVCC2 charge controller; requires `allow_reset: true`.
+
+The MQTT reset command restarts the controller without an interactive
+confirmation and may interrupt an active charging session. It is controlled
+separately by `allow_reset` (default: `false`): set it to `true` to subscribe
+to `<topic>/set/reset` and accept `true` / `1`. This works independently of
+`allow_control`; if general control is enabled, reset still requires
+`allow_reset: true`. Only enable it on a broker with appropriate access
+controls.
 
 ---
 
-### MQTT Configuration (mqtt.yaml & Environment Variables)
+### MQTT Configuration (`mqtt.yaml` & Environment Variables)
 
-All MQTT connection parameters are configured through a YAML file. This approach centralizes settings like the broker URL, credentials, topic, QoS, client ID, safety limits, and remote control permissions.
+The daemon uses the pure-Rust asynchronous MQTT client `rumqttc`. Copy
+[`mqtt-example.yaml`](./mqtt-example.yaml) to `mqtt.yaml`, then set the broker
+host, optional credentials, topic and (if remote control is enabled) a safe
+`max_current`. TLS is disabled by default; setting `tls: true` enables Rustls.
+The default broker port is `1883`, and `keep_alive_secs` defaults to `30`.
+QoS must be `0`, `1` or `2`. No URI parsing or manual reconnect/backoff
+configuration is needed.
 
-**Path Specification:**
-- Use the `--mqtt-config <PATH>` option to specify the path to your MQTT configuration file. For example:
-  ```sh
-  abl-evcc tcp 192.168.3.128:8899 daemon mqtt --mqtt-config /path/to/your/mqtt.yaml
-  ```
-- If the `--mqtt-config <PATH>` option is **not** provided, the application will attempt to load `mqtt.yaml` from the current working directory.
+The YAML fields are `host`, `port`, `tls`, `username`, `password`, `topic`,
+`client_id`, `qos`, `keep_alive_secs`, `allow_control`, `allow_reset`, and
+`max_current`. Both `allow_control` and `allow_reset` default to `false`;
+`max_current` defaults to `1.0A` per phase. When control is enabled, commands
+and measurement polls are handled serially so they cannot access the RS485 bus
+concurrently.
 
-If the specified configuration file (either via option or the default `mqtt.yaml`) is not found, cannot be read, or is improperly formatted, the program will exit with an error.
-
-**Mandatory Fields:**
-- The `uri` field within the MQTT configuration YAML file is **mandatory**.
-
-**Configuration Details:**
-
-The YAML file allows you to set the following parameters:
-- `uri` (String, Mandatory): URI of the MQTT broker (e.g., `"tcp://localhost:1883"` or `"ssl://secure-broker:8883"`).
-- `username` (String, Optional): Username for MQTT broker authentication.
-- `password` (String, Optional): Password for MQTT broker authentication.
-- `topic` (String, Optional): Base MQTT topic. Defaults to `"abl_evcc"` if not set.
-- `qos` (Integer, Optional): MQTT Quality of Service level (0, 1, or 2). Defaults to `0` if not set.
-- `client_id` (String, Optional): Client ID for the MQTT connection. If omitted, a random ID (e.g., `"abl-evcc-<random_suffix>"`) is generated.
-- `operation_timeout` (Duration, Optional): Timeout for MQTT operations (e.g., `"10s"`).
-- `keep_alive_interval` (Duration, Optional): MQTT keep-alive ping interval (e.g., `"30s"`).
-- `auto_reconnect_interval_min` (Duration, Optional): Minimum automatic reconnect backoff interval (e.g., `"1s"`).
-- `auto_reconnect_interval_max` (Duration, Optional): Maximum automatic reconnect backoff interval (e.g., `"30s"`).
-- `allow_control` (Boolean, Optional): Enables remote control via MQTT (`<topic>/set/#`). Defaults to `false`.
-- `max_current` (Float, Optional): Maximum current cap in Amperes per phase allowed via MQTT (supports decimal values like `16.5`). Defaults to `1.0` (1A safety limit).
-
-**Example `mqtt.yaml`:**
-
-```yaml
-# Sample MQTT Configuration for ABL eMH1 Wallbox CLI
-
-# URI of the MQTT broker (Mandatory).
-uri: "tcp://localhost:1883"
-
-# Username for MQTT broker authentication (optional).
-# username: "your_username"
-
-# Password for MQTT broker authentication (optional).
-# password: "your_password"
-
-# Base MQTT topic to publish measurements to.
-# Defaults to "abl_evcc".
-topic: "abl_evcc/garage/wallbox"
-
-# MQTT Quality of Service (QoS) level for publishing messages.
-# 0: At most once, 1: At least once, 2: Exactly once.
-# Defaults to 0.
-qos: 1
-
-# Client ID for the MQTT connection (optional).
-# If not provided, a random ID will be generated by the client library.
-# client_id: "abl-evcc-main"
-
-# Allow remote control via MQTT (subscribes to <topic>/set/#)
-allow_control: false
-
-# Maximum charging current cap in Amperes per phase allowed via MQTT
-max_current: 16
-```
-
-#### Environment Variables Override
-
-You can also override or specify configuration values via environment variables (useful for containerized environments or avoiding plain-text credentials in configuration files):
-
-* `MQTT_URI`: Overrides `uri`
-* `MQTT_USERNAME`: Overrides `username`
-* `MQTT_PASSWORD`: Overrides `password`
-* `MQTT_TOPIC`: Overrides `topic`
-* `MQTT_CLIENT_ID`: Overrides `client_id`
+Environment variables override corresponding YAML fields:
+`MQTT_HOST`, `MQTT_PORT`, `MQTT_TLS`, `MQTT_USERNAME`, `MQTT_PASSWORD`,
+`MQTT_TOPIC`, `MQTT_CLIENT_ID`, `MQTT_QOS`, `MQTT_KEEP_ALIVE_SECS`,
+`MQTT_ALLOW_CONTROL`, `MQTT_ALLOW_RESET`, and `MQTT_MAX_CURRENT`.
 
 ---
 
@@ -365,12 +325,12 @@ You can also override or specify configuration values via environment variables 
 
 The `abl_evcc_lib` crate provides two main ways to interact with the ABL eMH1 wallbox:
 
-1. **Synchronous Client**: [`tokio_sync::AsciiClient`] for blocking applications (serial ports or direct TCP).
-2. **Asynchronous Client**: [`tokio_async::AsyncAsciiClient`] for async/await Tokio applications (serial ports or direct TCP).
+1. **Asynchronous Client**: [`tokio_async::AsyncAsciiClient`] for async/await Tokio applications (serial ports or direct TCP).
+2. **Synchronous Client**: [`tokio_sync::AsciiClient`] remains available as an optional library feature for blocking applications.
 
-### Quick Start: Synchronous Client
+### Quick Start: Synchronous Library Client (optional)
 
-Here's a quick example of how to use the synchronous `AsciiClient` to read measurements and control current over a direct TCP connection.
+The optional synchronous client can be used by applications that need a blocking API.
 
 #### Dependencies
 
@@ -398,8 +358,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let measurements = client.read_measurements()?;
     println!("Measurements:\n{}", measurements);
 
-    // Set maximum charging current to 16A per phase
-    client.set_current(16)?;
+    // Set maximum charging current to 16.0A per phase
+    client.set_current(16.0)?;
 
     Ok(())
 }
@@ -417,6 +377,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut tcp_client = AsyncAsciiClient::connect_tcp(
         "192.168.3.128:8899",
         1,
+        Duration::from_secs(3),
         Duration::from_millis(100),
     ).await?;
 
@@ -425,7 +386,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Or connect via asynchronous serial port (/dev/ttyUSB0):
     // let mut serial_client = AsyncAsciiClient::connect_serial(
-    //     "/dev/ttyUSB0", 38400, tokio_serial::Parity::Even, tokio_serial::StopBits::One, 1, Duration::from_millis(100),
+    //     "/dev/ttyUSB0", 38400, tokio_serial::Parity::Even, tokio_serial::StopBits::One, 1,
+    //     Duration::from_secs(3), Duration::from_millis(100),
     // )?;
 
     Ok(())
@@ -438,11 +400,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 This crate uses a feature-based system to minimize dependencies. When using it as a library, you should disable default features and select only the components you need.
 
-- **`default`**: Enables `bin-dependencies`, intended for compiling the `abl-evcc` command-line tool.
+- **`default`**: Enables `bin-dependencies`, including the asynchronous CLI, MQTT and serialization dependencies.
 
 ### Client Features
-- **`tokio-sync`**: Synchronous (blocking) Modbus ASCII client [`tokio_sync::AsciiClient`].
-- **`tokio-async`**: Asynchronous (non-blocking) Modbus ASCII client [`tokio_async::AsyncAsciiClient`].
+- **`tokio-sync`**: Optional synchronous Modbus ASCII library client [`tokio_sync::AsciiClient`].
+- **`tokio-async`**: Asynchronous Modbus ASCII client [`tokio_async::AsyncAsciiClient`], used by the CLI.
 
 ### Utility Features
 - **`serde`**: Implements `serde::Serialize` and `serde::Deserialize` for protocol data structures.
