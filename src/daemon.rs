@@ -39,6 +39,10 @@ pub async fn run(
     interval: Duration,
     no_json: bool,
 ) -> Result<()> {
+    anyhow::ensure!(
+        !interval.is_zero(),
+        "Polling interval must be greater than zero"
+    );
     let (mqtt_publisher, mut incoming, mut mqtt_connection) = match &output {
         commandline::DaemonOutput::Mqtt { mqtt_config } => {
             let (publisher, receiver, connection) = mqtt::MqttPublisher::new(mqtt_config).await?;
@@ -112,7 +116,7 @@ pub async fn run(
                         commandline::DaemonOutput::Mqtt { .. } => {
                             if let Some(publisher) = &mqtt_publisher {
                                 if let Err(error) = publisher
-                                    .publish_measurements(&measurements, firmware.as_ref(), no_json)
+                                    .publish_measurements(&measurements, firmware.as_ref())
                                     .await
                                 {
                                     error!("Failed to publish measurements to MQTT: {error}");

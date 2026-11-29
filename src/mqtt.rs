@@ -4,7 +4,10 @@ use rumqttc::{
     AsyncClient, Event, Incoming, LastWill, MqttOptions, PublishOptions, QoS, Transport,
 };
 use serde::Deserialize;
-use std::{fmt, time::Duration};
+use std::{
+    fmt,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 use tokio::sync::{mpsc, watch};
 
 #[derive(Deserialize, Clone)]
@@ -66,7 +69,7 @@ impl MqttConfig {
     }
 
     fn default_client_id() -> String {
-        format!("abl-evcc-{}", std::process::id())
+        "abl-evcc".into()
     }
 
     fn default_qos() -> u8 {
@@ -118,9 +121,28 @@ impl MqttConfig {
             config.password = Some(value);
         }
 
-        if config.host.is_empty() {
+        if config.host.trim().is_empty() {
             bail!("MQTT host must not be empty");
         }
+        if config.port == 0 {
+            bail!("MQTT port must be greater than zero");
+        }
+        if config.topic.trim().is_empty()
+            || config.topic.contains('+')
+            || config.topic.contains('#')
+        {
+            bail!("MQTT topic must be non-empty and cannot contain wildcards");
+        }
+        if config.client_id.trim().is_empty() {
+            bail!("MQTT client_id must not be empty");
+        }
+        if config.keep_alive_secs == 0 {
+            bail!("MQTT keep_alive_secs must be greater than zero");
+        }
+        if config.username.is_none() && config.password.is_some() {
+            bail!("MQTT password requires a username");
+        }
+        config.qos()?;
         if !config.max_current.is_finite() || config.max_current < 0.0 {
             bail!("MQTT max_current must be a finite, non-negative value");
         }
@@ -275,14 +297,14 @@ impl MqttPublisher {
 
     pub async fn publish_wallbox_availability(&self, available: Option<bool>) -> Result<()> {
         let payload = match available {
-            Some(true) => "true",
-            Some(false) => "false",
+            Some(true) => "online",
+            Some(false) => "offline",
             None => "unknown",
         };
         tokio::time::timeout(
             Duration::from_secs(1),
             self.client.publish(
-                format!("{}/wallbox_available", self.topic),
+                format!("{}/device/availability", self.topic),
                 payload,
                 PublishOptions::new(QoS::AtLeastOnce).retained(),
             ),
@@ -408,52 +430,27 @@ impl MqttPublisher {
         &self,
         measurements: &protocol::Evcc2Measurements,
         firmware: Option<&protocol::Evcc2Firmware>,
-        no_json: bool,
     ) -> Result<()> {
-        macro_rules! publish {
-            ($label:expr, $value:expr) => {
-                self.client
-                    .publish(
-                        format!("{}/{}", self.topic, $label),
-                        $value.to_string(),
-                        PublishOptions::new(self.qos),
-                    )
-                    .await
-                    .with_context(|| format!("Cannot publish MQTT topic {}", $label))?;
-            };
-        }
-
-        publish!("status", measurements.status.as_char());
-        publish!(
-            "status_code",
-            format!("{:#04X}", measurements.status.raw_code())
+        let mut values = serde_json::Map::new();
+        values.insert(
+            "measurements".into(),
+            serde_json::to_value(measurements).context("Cannot serialize wallbox measurements")?,
         );
-        publish!("status_description", measurements.status.description());
-        publish!("ev_connected", measurements.ev_connected);
-        publish!(
-            "configured_current",
-            format!("{:.1}", measurements.configured_current_amperes)
-        );
-        publish!("enabled", measurements.configured_current_amperes >= 6.0);
-        publish!("current_l1", measurements.current_l1_amperes);
-        publish!("current_l2", measurements.current_l2_amperes);
-        publish!("current_l3", measurements.current_l3_amperes);
-        publish!("power", measurements.total_power_watts);
         if let Some(firmware) = firmware {
-            publish!("firmware_revision", firmware.firmware_revision());
-            publish!("pcba_version", firmware.pcba_version);
+            values.insert(
+                "firmware".into(),
+                serde_json::to_value(firmware).context("Cannot serialize wallbox firmware")?,
+            );
         }
-        if !no_json {
-            self.client
-                .publish(
-                    format!("{}/JSON", self.topic),
-                    serde_json::to_string(measurements)?,
-                    PublishOptions::new(self.qos),
-                )
-                .await
-                .context("Cannot publish MQTT JSON measurements")?;
-        }
-        Ok(())
+        let payload = state_payload("abl_evcc", serde_json::Value::Object(values))?;
+        self.client
+            .publish(
+                format!("{}/state", self.topic),
+                payload,
+                PublishOptions::new(self.qos).retained(),
+            )
+            .await
+            .context("Cannot publish MQTT state")
     }
 
     pub async fn disconnect(self) {
@@ -467,6 +464,20 @@ impl MqttPublisher {
         }
         self.event_task.abort();
     }
+}
+
+fn state_payload(device: &str, values: serde_json::Value) -> Result<String> {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .context("System clock is before the Unix epoch")?
+        .as_millis() as u64;
+    Ok(serde_json::json!({
+        "schema_version": 1,
+        "device": device,
+        "timestamp_unix_ms": timestamp,
+        "values": values,
+    })
+    .to_string())
 }
 
 #[cfg(test)]
@@ -505,5 +516,15 @@ mod tests {
     fn config_rejects_invalid_qos() {
         let config: MqttConfig = yaml_serde::from_str("qos: 3").unwrap();
         assert!(config.qos().is_err());
+    }
+
+    #[test]
+    fn state_payload_uses_shared_envelope() {
+        let payload = state_payload("abl_evcc", serde_json::json!({"status": "A"})).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(value["schema_version"], 1);
+        assert_eq!(value["device"], "abl_evcc");
+        assert!(value["timestamp_unix_ms"].is_u64());
+        assert_eq!(value["values"]["status"], "A");
     }
 }

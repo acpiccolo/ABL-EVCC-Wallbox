@@ -247,6 +247,7 @@ abl-evcc serial-scan --device /dev/ttyUSB0 --force
 ### Daemon Mode with MQTT
 
 You can also run the tool as a daemon that periodically polls the wallbox and publishes measurements to an MQTT broker, or logs them to the console.
+Polling defaults to 5 seconds and can be changed with `--poll-interval`.
 
 If wallbox communication is lost while the daemon is running, it retries the
 TCP or serial connection with an increasing delay (up to 30 seconds). Polling
@@ -264,60 +265,64 @@ not normally required.
   ```
   If `--mqtt-config` is omitted, `mqtt.yaml` is loaded from the current working directory.
 
-#### Published MQTT Topics:
-- `<topic>/availability`: Daemon-to-broker status (`online`/`offline`), retained with QoS 1; the broker publishes `offline` as the Last Will if the daemon disconnects unexpectedly.
-- `<topic>/wallbox_available`: Wallbox communication status (`true`/`false`/`unknown`), retained with QoS 1. Treat this value as stale whenever `<topic>/availability` is `offline`.
-- `<topic>/status`: State character (`A`, `B`, `C`, `D`, `E`, `F`)
-- `<topic>/status_code`: Hex code (`0x00A1`, `0x00B1`, `0x00C2`, etc.)
-- `<topic>/status_description`: Human-readable status description
-- `<topic>/ev_connected`: Boolean (`true`/`false`)
-- `<topic>/configured_current`: Configured charging current in Amperes per phase (Float, e.g. `16.0` or `7.5`)
-- `<topic>/enabled`: Boolean indicating if charging is active (`true` if current >= 6.0A)
-- `<topic>/current_l1`: Phase 1 current in Amperes
-- `<topic>/current_l2`: Phase 2 current in Amperes
-- `<topic>/current_l3`: Phase 3 current in Amperes
-- `<topic>/power`: Total calculated active charging power in Watts
-- `<topic>/JSON`: Full JSON object with all measurement values
+### MQTT Configuration
 
-#### Bidirectional Control via MQTT:
-When `allow_control: true` is configured in `mqtt.yaml` (default: `false`), the daemon subscribes to `<topic>/set/#` and allows remote control:
-- `<topic>/set/current`: Sets maximum current in Amperes per phase (Float, e.g. `16.0`, `7.5`, or `0.0` to stop). Capped by `max_current`.
-- `<topic>/set/power`: Sets 3-phase power in Watts (e.g. `11000` or `0` to stop). Converted directly to `f32` Amperes and capped by `max_current`.
-- `<topic>/set/enable`: Boolean (`true` / `on` to enable at `max_current`, `false` / `off` to disable).
-- `<topic>/set/wake_up`: Set to `true` / `1` to trigger vehicle wake-up sequence.
-- `<topic>/set/reset`: Set to `true` / `1` to restart the EVCC2 charge controller; requires `allow_reset: true`.
+Copy [`mqtt-example.yaml`](./mqtt-example.yaml) to `mqtt.yaml`; the daemon loads
+that file from the current directory unless `--mqtt-config <PATH>` is supplied.
+The example shows every shared setting and the optional ABL control settings.
+TLS uses Rustls. The daemon keeps running if the broker is unavailable and
+reconnects automatically.
 
-The MQTT reset command restarts the controller without an interactive
-confirmation and may interrupt an active charging session. It is controlled
-separately by `allow_reset` (default: `false`): set it to `true` to subscribe
-to `<topic>/set/reset` and accept `true` / `1`. This works independently of
-`allow_control`; if general control is enabled, reset still requires
-`allow_reset: true`. Only enable it on a broker with appropriate access
-controls.
+The shared settings are `host` (`localhost`), `port` (`1883`), `tls` (`false`),
+optional `username` and `password`, `topic` (`abl-evcc`), `client_id`
+(`abl-evcc`), `qos` (`0`, `1`, or `2`; default `0`), and `keep_alive_secs`
+(`30`). Environment overrides are `MQTT_HOST`, `MQTT_PORT`, `MQTT_TLS`,
+`MQTT_USERNAME`, `MQTT_PASSWORD`, `MQTT_TOPIC`, `MQTT_CLIENT_ID`, `MQTT_QOS`,
+and `MQTT_KEEP_ALIVE_SECS`.
 
----
+All five device daemons use the same retained MQTT contract:
 
-### MQTT Configuration (`mqtt.yaml` & Environment Variables)
+- `<topic>/availability`: daemon status `online`/`offline`, retained at QoS 1;
+  `offline` is also the MQTT Last Will.
+- `<topic>/device/availability`: device status `online`/`offline`/`unknown`,
+  retained at QoS 1.
+- `<topic>/state`: retained at the configured telemetry QoS, with a JSON
+  envelope containing `schema_version`, `device`, `timestamp_unix_ms`, and
+  `values`.
 
-The daemon uses the pure-Rust asynchronous MQTT client `rumqttc-v4-next`. Copy
-[`mqtt-example.yaml`](./mqtt-example.yaml) to `mqtt.yaml`, then set the broker
-host, optional credentials, topic and (if remote control is enabled) a safe
-`max_current`. TLS is disabled by default; setting `tls: true` enables Rustls.
-The default broker port is `1883`, and `keep_alive_secs` defaults to `30`
-(maximum: `65535`).
-QoS must be `0`, `1` or `2`. No URI parsing or manual reconnect/backoff
-configuration is needed.
+Example envelope shape (`values` contains device-specific readings):
 
-The YAML fields are `host`, `port`, `tls`, `username`, `password`, `topic`,
-`client_id`, `qos`, `keep_alive_secs`, `allow_control`, `allow_reset`, and
-`max_current`. Both `allow_control` and `allow_reset` default to `false`;
-`max_current` defaults to `1.0A` per phase. When control is enabled, commands
-and measurement polls are handled serially so they cannot access the RS485 bus
-concurrently.
+```json
+{
+  "schema_version": 1,
+  "device": "abl_evcc",
+  "timestamp_unix_ms": 1730000000000,
+  "values": {}
+}
+```
 
-Environment variables override corresponding YAML fields:
-`MQTT_HOST`, `MQTT_PORT`, `MQTT_TLS`, `MQTT_USERNAME`, `MQTT_PASSWORD`,
-`MQTT_TOPIC`, `MQTT_CLIENT_ID`, `MQTT_QOS`, `MQTT_KEEP_ALIVE_SECS`,
+For example, the ABL `values` object contains `measurements` and, when available,
+`firmware`. The old individual measurement topics and `<topic>/JSON` are no
+longer published; migrate consumers to `<topic>/state`.
+
+#### Device-Specific MQTT Behavior
+
+When `allow_control: true` is configured (default: `false`), the daemon
+subscribes to `<topic>/set/#` and accepts:
+
+- `current`: Set current in amperes per phase (`16.0`, `7.5`, or `0.0` to stop); capped by `max_current`.
+- `power`: Set three-phase power in watts; capped by `max_current`.
+- `enable`: `true`/`on` enables at `max_current`; `false`/`off` disables.
+- `wake_up`: `true`/`1` triggers the vehicle wake-up sequence.
+- `reset`: `true`/`1` restarts the controller; requires `allow_reset: true`.
+
+Reset can interrupt a charging session and has no interactive confirmation.
+It is separately disabled by default, even when general control is enabled.
+Use broker ACLs to restrict access. Control commands and telemetry polls are
+handled serially to avoid concurrent access to the RS485 bus.
+
+The ABL-specific settings are `allow_control` (`false`), `allow_reset` (`false`),
+and `max_current` (`1.0` A per phase). These can be overridden with
 `MQTT_ALLOW_CONTROL`, `MQTT_ALLOW_RESET`, and `MQTT_MAX_CURRENT`.
 
 ---

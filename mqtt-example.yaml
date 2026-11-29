@@ -1,49 +1,24 @@
-# MQTT connection settings for the ABL wallbox daemon.
-# Copy this file to mqtt.yaml and adjust the examples to match your broker.
-
-# Broker hostname or IP address. The port defaults to 1883 when omitted.
-host: "localhost"
+# MQTT configuration for the ABL wallbox daemon.
+# Copy this file to mqtt.yaml; values can be overridden by MQTT_* environment variables.
+# Broker defaults: host localhost, port 1883, and TLS disabled.
+host: localhost
 port: 1883
-
-# Set tls to true when your broker expects an encrypted connection.
-# TLS uses Rustls; a common TLS port is 8883, so set port accordingly if needed.
 tls: false
-
-# Credentials are optional. Uncomment these if your broker requires login.
-# username: "your_username"
-# password: "your_password"
-
-# All published measurements use this base topic, for example:
-#   <topic>/status, <topic>/current_l1, <topic>/power and <topic>/JSON
-# Daemon and wallbox health are published separately at:
-#   <topic>/availability       - online/offline (broker Last Will)
-#   <topic>/wallbox_available  - true/false/unknown (last known RS485 status)
-# If remote control is enabled, commands are received below <topic>/set/.
-topic: "abl-evcc/garage/wallbox"
-
-# MQTT client identifier. Use a distinct ID for each running wallbox daemon.
-client_id: "abl-evcc-wallbox"
-
-# Delivery guarantee for published measurements and subscribed commands:
-#   0 = at most once, 1 = at least once, 2 = exactly once.
-qos: 1
-
-# Keep-alive interval in seconds (0-65535). The default is 30 seconds.
+# Optional broker credentials.
+# username: mqtt_user
+# password: mqtt_password
+topic: abl-evcc/garage/wallbox
+client_id: abl-evcc-wallbox
+# Retained status: <topic>/availability and <topic>/device/availability.
+# Retained telemetry: <topic>/state (shared JSON envelope).
+# Telemetry QoS: 0, 1, or 2. Availability always uses retained QoS 1.
+qos: 0
+# MQTT keep-alive interval in seconds.
 keep_alive_secs: 30
 
-# Remote control is disabled by default. Set this to true to subscribe to
-# <topic>/set/# and accept commands such as:
-#   current  - set current in amperes per phase (for example "16.0" or "0.0")
-#   power    - set total three-phase power in watts (for example "11000")
-#   enable   - enable at max_current ("true") or disable charging ("false")
-#   wake_up  - trigger the vehicle wake-up sequence ("true")
-#   reset    - restart the wallbox controller ("true"; separately gated below)
+# Optional ABL remote control. Disabled by default.
 allow_control: false
-
-# Allow the potentially disruptive reset command independently of other
-# remote-control commands. Keep disabled unless you explicitly need it.
 allow_reset: false
-
 # Safety ceiling for MQTT current and power commands, in amperes per phase.
 # It is also the current used by <topic>/set/enable. Values above this limit
 # are capped. The wallbox requires at least 6.0 A to enable charging, so this

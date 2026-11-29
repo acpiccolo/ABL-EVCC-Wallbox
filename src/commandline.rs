@@ -1,10 +1,42 @@
 use crate::mqtt::MqttConfig;
 use clap::{Parser, Subcommand, ValueEnum};
 use clap_verbosity_flag::{InfoLevel, Verbosity};
+use fundu::{CustomDurationParser, CustomTimeUnit, Multiplier, TimeUnit::*};
 use std::time::Duration;
 
+static DURATION_PARSER: std::sync::LazyLock<CustomDurationParser<'static>> =
+    std::sync::LazyLock::new(|| {
+        CustomDurationParser::builder()
+            .time_units(&[
+                CustomTimeUnit::with_default(NanoSecond, &["ns", "nsec", "nanos"]),
+                CustomTimeUnit::with_default(MicroSecond, &["us", "µs", "usec"]),
+                CustomTimeUnit::with_default(MilliSecond, &["ms", "msec", "millis"]),
+                CustomTimeUnit::with_default(Second, &["s", "sec", "secs", "second", "seconds"]),
+                CustomTimeUnit::with_default(Minute, &["m", "min", "mins", "minute", "minutes"]),
+                CustomTimeUnit::with_default(Hour, &["h", "hr", "hrs", "hour", "hours"]),
+                CustomTimeUnit::with_default(Day, &["d", "day", "days"]),
+                CustomTimeUnit::with_default(Week, &["w", "week", "weeks", "wk", "wks"]),
+                CustomTimeUnit::new(
+                    Second,
+                    &["months", "month", "M"],
+                    Some(Multiplier(2_630_016, 0)),
+                ),
+                CustomTimeUnit::new(
+                    Second,
+                    &["years", "year", "yr", "yrs", "y"],
+                    Some(Multiplier(31_557_600, 0)),
+                ),
+            ])
+            .allow_time_unit_delimiter()
+            .parse_multiple(None)
+            .build()
+    });
+
 pub fn parse_duration(s: &str) -> Result<Duration, String> {
-    humantime::parse_duration(s).map_err(|e| format!("{e}"))
+    let parsed = DURATION_PARSER
+        .parse(s)
+        .map_err(|error| error.to_string())?;
+    Duration::try_from(parsed).map_err(|error| error.to_string())
 }
 
 pub fn parse_address(s: &str) -> Result<u8, String> {
@@ -124,8 +156,8 @@ pub enum Commands {
     /// Daemon mode to read all values continuously
     Daemon {
         /// Interval for repeated polling of values
-        #[arg(value_parser = parse_duration, short, long, default_value = "2sec")]
-        poll_iterval: Duration,
+        #[arg(value_parser = parse_duration, short, long, default_value = "5sec")]
+        poll_interval: Duration,
 
         #[command(subcommand)]
         mode: DaemonOutput,
@@ -229,6 +261,24 @@ pub struct Args {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_parse_duration_human_units_and_compounds() {
+        assert_eq!(parse_duration("5sec").unwrap(), Duration::from_secs(5));
+        assert_eq!(
+            parse_duration("2s 500ms").unwrap(),
+            Duration::from_millis(2500)
+        );
+        assert_eq!(parse_duration("2h30m").unwrap(), Duration::from_secs(9000));
+        assert_eq!(
+            parse_duration("1month").unwrap(),
+            Duration::from_secs(2_630_016)
+        );
+        assert_eq!(
+            parse_duration("1year").unwrap(),
+            Duration::from_secs(31_557_600)
+        );
+    }
 
     #[test]
     fn test_parse_current() {

@@ -79,8 +79,11 @@ async fn handle_commands(
     no_json: bool,
 ) -> Result<()> {
     match command {
-        commandline::Commands::Daemon { poll_iterval, mode } => {
-            let interval = delay.max(*poll_iterval);
+        commandline::Commands::Daemon {
+            poll_interval,
+            mode,
+        } => {
+            let interval = delay.max(*poll_interval);
             daemon::run(client, mode.clone(), interval, no_json).await?;
         }
         commandline::Commands::ReadAll => {
