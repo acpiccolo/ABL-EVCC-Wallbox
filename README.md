@@ -299,11 +299,12 @@ controls.
 
 ### MQTT Configuration (`mqtt.yaml` & Environment Variables)
 
-The daemon uses the pure-Rust asynchronous MQTT client `rumqttc`. Copy
+The daemon uses the pure-Rust asynchronous MQTT client `rumqttc-v4-next`. Copy
 [`mqtt-example.yaml`](./mqtt-example.yaml) to `mqtt.yaml`, then set the broker
 host, optional credentials, topic and (if remote control is enabled) a safe
 `max_current`. TLS is disabled by default; setting `tls: true` enables Rustls.
-The default broker port is `1883`, and `keep_alive_secs` defaults to `30`.
+The default broker port is `1883`, and `keep_alive_secs` defaults to `30`
+(maximum: `65535`).
 QoS must be `0`, `1` or `2`. No URI parsing or manual reconnect/backoff
 configuration is needed.
 

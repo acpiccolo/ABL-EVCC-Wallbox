@@ -25,7 +25,7 @@ bin-dependencies = [
     "dep:flexi_logger",
     "dep:humantime",
     "dep:log",
-    "dep:rumqttc",
+    "dep:rumqttc-v4-next",
     "dep:serde_json",
     "dep:yaml_serde",
     "tokio/io-std",
@@ -47,7 +47,7 @@ clap = { version = "4", optional = true }
 clap-verbosity-flag = { version = "3", optional = true }
 flexi_logger = { version = "0.32", optional = true }
 humantime = { version = "2", optional = true }
-rumqttc = { version = "0.25", features = ["use-rustls"], optional = true }
+rumqttc-v4-next = { version = "0.34", features = ["use-rustls"], optional = true }
 serde_json = { version = "1", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 yaml_serde = { version = "0.10", optional = true }

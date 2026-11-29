@@ -28,7 +28,7 @@ client_id: "abl-evcc-wallbox"
 #   0 = at most once, 1 = at least once, 2 = exactly once.
 qos: 1
 
-# Keep-alive interval in seconds. The default is 30 seconds.
+# Keep-alive interval in seconds (0-65535). The default is 30 seconds.
 keep_alive_secs: 30
 
 # Remote control is disabled by default. Set this to true to subscribe to

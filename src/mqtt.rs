@@ -1,6 +1,8 @@
 use abl_evcc_lib::{protocol, tokio_async::AsyncAsciiClient};
 use anyhow::{bail, Context, Result};
-use rumqttc::{AsyncClient, Event, Incoming, LastWill, MqttOptions, QoS, Transport};
+use rumqttc::{
+    AsyncClient, Event, Incoming, LastWill, MqttOptions, PublishOptions, QoS, Transport,
+};
 use serde::Deserialize;
 use std::{fmt, time::Duration};
 use tokio::sync::{mpsc, watch};
@@ -22,7 +24,7 @@ pub struct MqttConfig {
     #[serde(default = "MqttConfig::default_qos")]
     pub qos: u8,
     #[serde(default = "MqttConfig::default_keep_alive_secs")]
-    pub keep_alive_secs: u64,
+    pub keep_alive_secs: u16,
     #[serde(default)]
     pub allow_control: bool,
     #[serde(default)]
@@ -71,7 +73,7 @@ impl MqttConfig {
         0
     }
 
-    fn default_keep_alive_secs() -> u64 {
+    fn default_keep_alive_secs() -> u16 {
         30
     }
 
@@ -105,7 +107,7 @@ impl MqttConfig {
         env_override!("MQTT_TOPIC", topic, String);
         env_override!("MQTT_CLIENT_ID", client_id, String);
         env_override!("MQTT_QOS", qos, u8);
-        env_override!("MQTT_KEEP_ALIVE_SECS", keep_alive_secs, u64);
+        env_override!("MQTT_KEEP_ALIVE_SECS", keep_alive_secs, u16);
         env_override!("MQTT_ALLOW_CONTROL", allow_control, bool);
         env_override!("MQTT_ALLOW_RESET", allow_reset, bool);
         env_override!("MQTT_MAX_CURRENT", max_current, f32);
@@ -135,8 +137,8 @@ impl MqttConfig {
     }
 
     pub fn create_client(&self) -> Result<(AsyncClient, rumqttc::EventLoop)> {
-        let mut options = MqttOptions::new(&self.client_id, &self.host, self.port);
-        options.set_keep_alive(Duration::from_secs(self.keep_alive_secs));
+        let mut options = MqttOptions::new(&self.client_id, (&self.host, self.port));
+        options.set_keep_alive(self.keep_alive_secs);
         options.set_last_will(LastWill::new(
             format!("{}/availability", self.topic),
             "offline",
@@ -145,14 +147,21 @@ impl MqttConfig {
         ));
         if self.username.is_some() || self.password.is_some() {
             options.set_credentials(
-                self.username.as_deref().unwrap_or_default(),
-                self.password.as_deref().unwrap_or_default(),
+                self.username.clone().unwrap_or_default(),
+                self.password
+                    .as_deref()
+                    .unwrap_or_default()
+                    .as_bytes()
+                    .to_vec(),
             );
         }
         if self.tls {
             options.set_transport(Transport::tls_with_default_config());
         }
-        Ok(AsyncClient::new(options, 32))
+        AsyncClient::builder(options)
+            .capacity(32)
+            .try_build()
+            .context("Cannot create MQTT client")
     }
 }
 
@@ -194,7 +203,7 @@ impl MqttPublisher {
                     }
                     Ok(Event::Incoming(Incoming::Publish(publish))) => {
                         let message = IncomingMessage {
-                            topic: publish.topic,
+                            topic: String::from_utf8_lossy(&publish.topic).into_owned(),
                             payload: publish.payload.to_vec(),
                         };
                         if sender.send(message).await.is_err() {
@@ -255,9 +264,8 @@ impl MqttPublisher {
             Duration::from_secs(1),
             self.client.publish(
                 self.availability_topic.clone(),
-                QoS::AtLeastOnce,
-                true,
                 payload,
+                PublishOptions::new(QoS::AtLeastOnce).retained(),
             ),
         )
         .await
@@ -275,9 +283,8 @@ impl MqttPublisher {
             Duration::from_secs(1),
             self.client.publish(
                 format!("{}/wallbox_available", self.topic),
-                QoS::AtLeastOnce,
-                true,
                 payload,
+                PublishOptions::new(QoS::AtLeastOnce).retained(),
             ),
         )
         .await
@@ -408,9 +415,8 @@ impl MqttPublisher {
                 self.client
                     .publish(
                         format!("{}/{}", self.topic, $label),
-                        self.qos,
-                        false,
                         $value.to_string(),
+                        PublishOptions::new(self.qos),
                     )
                     .await
                     .with_context(|| format!("Cannot publish MQTT topic {}", $label))?;
@@ -441,9 +447,8 @@ impl MqttPublisher {
             self.client
                 .publish(
                     format!("{}/JSON", self.topic),
-                    self.qos,
-                    false,
                     serde_json::to_string(measurements)?,
+                    PublishOptions::new(self.qos),
                 )
                 .await
                 .context("Cannot publish MQTT JSON measurements")?;
@@ -489,6 +494,11 @@ mod tests {
             yaml_serde::from_str("allow_control: false\nallow_reset: true").unwrap();
         assert!(!config.allow_control);
         assert!(config.allow_reset);
+    }
+
+    #[test]
+    fn config_rejects_keep_alive_above_rumqttc_limit() {
+        assert!(yaml_serde::from_str::<MqttConfig>("keep_alive_secs: 65536").is_err());
     }
 
     #[test]
