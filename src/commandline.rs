@@ -1,43 +1,9 @@
-use crate::mqtt::MqttConfig;
+use abl_evcc_lib::protocol::Address;
 use clap::{Parser, Subcommand, ValueEnum};
 use clap_verbosity_flag::{InfoLevel, Verbosity};
-use fundu::{CustomDurationParser, CustomTimeUnit, Multiplier, TimeUnit::*};
-use std::time::Duration;
-
-static DURATION_PARSER: std::sync::LazyLock<CustomDurationParser<'static>> =
-    std::sync::LazyLock::new(|| {
-        CustomDurationParser::builder()
-            .time_units(&[
-                CustomTimeUnit::with_default(NanoSecond, &["ns", "nsec", "nanos"]),
-                CustomTimeUnit::with_default(MicroSecond, &["us", "µs", "usec"]),
-                CustomTimeUnit::with_default(MilliSecond, &["ms", "msec", "millis"]),
-                CustomTimeUnit::with_default(Second, &["s", "sec", "secs", "second", "seconds"]),
-                CustomTimeUnit::with_default(Minute, &["m", "min", "mins", "minute", "minutes"]),
-                CustomTimeUnit::with_default(Hour, &["h", "hr", "hrs", "hour", "hours"]),
-                CustomTimeUnit::with_default(Day, &["d", "day", "days"]),
-                CustomTimeUnit::with_default(Week, &["w", "week", "weeks", "wk", "wks"]),
-                CustomTimeUnit::new(
-                    Second,
-                    &["months", "month", "M"],
-                    Some(Multiplier(2_630_016, 0)),
-                ),
-                CustomTimeUnit::new(
-                    Second,
-                    &["years", "year", "yr", "yrs", "y"],
-                    Some(Multiplier(31_557_600, 0)),
-                ),
-            ])
-            .allow_time_unit_delimiter()
-            .parse_multiple(None)
-            .build()
-    });
-
-pub fn parse_duration(s: &str) -> Result<Duration, String> {
-    let parsed = DURATION_PARSER
-        .parse(s)
-        .map_err(|error| error.to_string())?;
-    Duration::try_from(parsed).map_err(|error| error.to_string())
-}
+pub use device_daemon_core::duration::parse_duration;
+pub use device_daemon_core::{service_cli::ServiceAction, OutputFormat};
+use std::{path::PathBuf, time::Duration};
 
 pub fn parse_address(s: &str) -> Result<u8, String> {
     let val = if s.starts_with("0x") || s.starts_with("0X") {
@@ -45,10 +11,13 @@ pub fn parse_address(s: &str) -> Result<u8, String> {
     } else {
         s.parse::<u8>().map_err(|e| format!("{e}"))?
     };
-    if val == 0 || (1..=247).contains(&val) {
+    if val == Address::BROADCAST || (Address::MIN_MODBUS..=Address::MAX_MODBUS).contains(&val) {
         Ok(val)
     } else {
-        Err(format!("Address must be in range 0..=247, got {val}"))
+        Err(format!(
+            "Address must be in range 0..={}, got {val}",
+            Address::MAX_MODBUS
+        ))
     }
 }
 
@@ -63,29 +32,34 @@ pub fn parse_current(s: &str) -> Result<f32, String> {
     }
 }
 
-fn default_device_name() -> String {
-    if cfg!(target_os = "windows") {
-        "COM1".to_string()
-    } else {
-        "/dev/ttyUSB0".to_string()
-    }
-}
-
-#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq, Default, serde::Deserialize)]
 pub enum ParityAndStopBit {
     #[value(
         name = "8e1",
         alias = "8E1",
         help = "even parity, one stop bit (default for ABL eMH1 8E1)"
     )]
+    #[serde(rename = "8e1", alias = "8E1")]
     #[default]
     EvenParityOneStopBit,
     #[value(name = "8n1", alias = "8N1", help = "no parity, one stop bit (8N1)")]
+    #[serde(rename = "8n1", alias = "8N1")]
     NoParityOneStopBit,
     #[value(name = "8o1", alias = "8O1", help = "odd parity, one stop bit (8O1)")]
+    #[serde(rename = "8o1", alias = "8O1")]
     OddParityOneStopBit,
     #[value(name = "8n2", alias = "8N2", help = "no parity, two stop bits (8N2)")]
+    #[serde(rename = "8n2", alias = "8N2")]
     NoParityTwoStopBits,
+}
+
+impl ParityAndStopBit {
+    pub const ALL: [Self; 4] = [
+        Self::EvenParityOneStopBit,
+        Self::NoParityOneStopBit,
+        Self::OddParityOneStopBit,
+        Self::NoParityTwoStopBits,
+    ];
 }
 
 #[derive(Subcommand, Debug, Clone, PartialEq)]
@@ -93,49 +67,40 @@ pub enum Connection {
     /// Connect via local or virtual serial device (Modbus ASCII over RS485)
     Serial {
         /// Serial device path (e.g. /dev/ttyUSB0, COM1)
-        #[arg(short, long, default_value_t = default_device_name())]
-        device: String,
+        #[arg(short, long)]
+        device: Option<String>,
 
         /// Baud rate (default: 38400 for ABL eMH1)
-        #[arg(long, default_value = "38400")]
-        baud_rate: u32,
+        #[arg(long)]
+        baud_rate: Option<u32>,
 
         /// Modbus slave address (1 to 247, or 0 for broadcast)
-        #[arg(long, default_value = "1", value_parser = parse_address)]
-        address: u8,
+        #[arg(long, value_parser = parse_address)]
+        address: Option<u8>,
 
         /// Parity and stop bits (default: 8e1)
-        #[arg(long, default_value = "8e1")]
-        parity_and_stop_bit: ParityAndStopBit,
+        #[arg(long)]
+        parity_and_stop_bit: Option<ParityAndStopBit>,
 
         #[command(subcommand)]
-        command: Commands,
+        command: Option<Commands>,
     },
     /// Connect via direct TCP to transparent serial server (e.g. Elfin EW11 at 192.168.3.128:8899)
     Tcp {
         /// TCP server address (e.g. 192.168.3.128:8899)
-        address: String,
+        address: Option<String>,
 
         /// Modbus slave address (1 to 247, or 0 for broadcast)
-        #[arg(short, long, default_value = "1", value_parser = parse_address)]
-        slave: u8,
+        #[arg(short, long, value_parser = parse_address)]
+        slave: Option<u8>,
 
         #[command(subcommand)]
-        command: Commands,
+        command: Option<Commands>,
     },
-    /// Scan serial RS485 bus for connected ABL eMH1 wallboxes across baud rates and addresses
-    SerialScan {
-        /// Serial device path (e.g. /dev/ttyUSB0, COM1)
-        #[arg(short, long, default_value_t = default_device_name())]
-        device: String,
-
-        /// Maximum Modbus slave address to scan (default: 31, max: 247)
-        #[arg(long, default_value = "31")]
-        max_address: u8,
-
-        /// Skip confirmation prompt
-        #[arg(short, long)]
-        force: bool,
+    /// Manage an operating-system service for this configuration.
+    Service {
+        #[command(subcommand)]
+        action: ServiceAction,
     },
 }
 
@@ -144,11 +109,7 @@ pub enum DaemonOutput {
     /// Continuously read and print values to the standard output (console).
     Console,
     /// Continuously read and publish values to an MQTT Broker
-    Mqtt {
-        /// The configuration file for the MQTT broker
-        #[arg(long, default_value = MqttConfig::DEFAULT_CONFIG_FILE)]
-        mqtt_config: String,
-    },
+    Mqtt,
 }
 
 #[derive(Subcommand, Debug, Clone, PartialEq)]
@@ -156,11 +117,24 @@ pub enum Commands {
     /// Daemon mode to read all values continuously
     Daemon {
         /// Interval for repeated polling of values
-        #[arg(value_parser = parse_duration, short, long, default_value = "5sec")]
-        poll_interval: Duration,
+        #[arg(value_parser = parse_duration, short, long)]
+        poll_interval: Option<Duration>,
+        /// Output as a JSON document or as individual values/topics.
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
 
         #[command(subcommand)]
-        mode: DaemonOutput,
+        mode: Option<DaemonOutput>,
+    },
+    /// Scan the bus for connected ABL eMH1 wallbox (checks default 1, broadcast 0, then range)
+    Scan {
+        /// Maximum Modbus slave address to scan (default: 31, max: 247)
+        #[arg(long, default_value = "31")]
+        max_address: u8,
+
+        /// Skip confirmation prompt
+        #[arg(short, long)]
+        force: bool,
     },
     /// Read all status, measurements, currents, and firmware info
     ReadAll,
@@ -219,16 +193,6 @@ pub enum Commands {
         #[arg(short, long)]
         force: bool,
     },
-    /// Scan the bus for connected ABL eMH1 wallbox (checks default 1, broadcast 0, then range)
-    Scan {
-        /// Maximum Modbus slave address to scan (default: 31, max: 247)
-        #[arg(long, default_value = "31")]
-        max_address: u8,
-
-        /// Skip confirmation prompt
-        #[arg(short, long)]
-        force: bool,
-    },
 }
 
 const fn about_text() -> &'static str {
@@ -238,29 +202,37 @@ const fn about_text() -> &'static str {
 #[derive(Parser, Debug)]
 #[command(version, about = about_text(), long_about = None)]
 pub struct Args {
+    /// Path to the combined YAML configuration file.
+    #[arg(short, long, global = true, default_value = "config.yml")]
+    pub config: PathBuf,
+
     #[command(flatten)]
     pub verbose: Verbosity<InfoLevel>,
 
     /// Output to stdout not in JSON format
-    #[arg(long, default_value = "false")]
+    #[arg(long, default_value = "false", global = true)]
     pub no_json: bool,
 
-    /// Connection type (ascii or tcp)
+    /// Optional connection and operation override; omitted values use config.yml.
     #[command(subcommand)]
-    pub connection: Connection,
+    pub connection: Option<Connection>,
 
     /// Modbus operations timeout
-    #[arg(value_parser = parse_duration, long, default_value = "3000ms")]
-    pub timeout: Duration,
+    #[arg(value_parser = parse_duration, long, global = true)]
+    pub timeout: Option<Duration>,
 
     /// Delay between retry operations
-    #[arg(value_parser = parse_duration, long, default_value = "100ms")]
-    pub delay: Duration,
+    #[arg(value_parser = parse_duration, long, global = true)]
+    pub delay: Option<Duration>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use device_daemon_core::service::{
+        ServiceAction as CoreServiceAction, ServiceScope as CoreServiceScope,
+    };
+    use device_daemon_core::service_cli::{ServiceOptions, ServiceScope};
 
     #[test]
     fn test_parse_duration_human_units_and_compounds() {
@@ -297,5 +269,99 @@ mod tests {
         assert!(parse_current("80.1").is_err());
         assert!(parse_current("-1").is_err());
         assert!(parse_current("invalid").is_err());
+    }
+
+    #[test]
+    fn config_file_can_supply_the_connection_and_default_daemon() {
+        let args = Args::try_parse_from(["abl-evcc", "--config", "wallbox.yml"]).unwrap();
+        assert_eq!(args.config, PathBuf::from("wallbox.yml"));
+        assert!(args.connection.is_none());
+    }
+
+    #[test]
+    fn cli_connection_and_daemon_options_are_overrides() {
+        let args = Args::try_parse_from([
+            "abl-evcc",
+            "tcp",
+            "192.0.2.10:8899",
+            "daemon",
+            "--poll-interval",
+            "2s",
+            "--format",
+            "individual",
+            "mqtt",
+        ])
+        .unwrap();
+        let Some(Connection::Tcp {
+            address,
+            command:
+                Some(Commands::Daemon {
+                    poll_interval,
+                    format,
+                    mode: Some(DaemonOutput::Mqtt),
+                }),
+            ..
+        }) = args.connection
+        else {
+            panic!("expected TCP MQTT daemon command");
+        };
+        assert_eq!(address.as_deref(), Some("192.0.2.10:8899"));
+        assert_eq!(poll_interval, Some(Duration::from_secs(2)));
+        assert_eq!(format, Some(OutputFormat::Individual));
+    }
+
+    #[test]
+    fn service_status_defaults_to_system_scope_without_a_name() {
+        let args = Args::try_parse_from(["abl-evcc", "service", "status"]).unwrap();
+        let Some(Connection::Service {
+            action: ServiceAction::Status(options),
+        }) = args.connection
+        else {
+            panic!("expected service status command");
+        };
+        assert_eq!(options.scope, ServiceScope::System);
+        assert_eq!(options.name, None);
+    }
+
+    #[test]
+    fn service_actions_and_scopes_map_to_core_types() {
+        let options = ServiceOptions {
+            name: Some("wallbox".to_owned()),
+            scope: ServiceScope::User,
+            run_as: None,
+        };
+        let cli_action = ServiceAction::Install(options.clone());
+        let (action, mapped_options) = cli_action.as_core_parts();
+        assert_eq!(action, CoreServiceAction::Install);
+        assert_eq!(mapped_options, &options);
+        assert_eq!(ServiceScope::User.into_core_scope(), CoreServiceScope::User);
+        assert_eq!(
+            ServiceScope::System.into_core_scope(),
+            CoreServiceScope::System
+        );
+    }
+
+    #[test]
+    fn service_install_accepts_user_scope_and_name() {
+        let args = Args::try_parse_from([
+            "abl-evcc",
+            "--config",
+            "/etc/abl-evcc/keller.yml",
+            "service",
+            "install",
+            "--name",
+            "abl-evcc-keller",
+            "--scope",
+            "user",
+        ])
+        .unwrap();
+        let Some(Connection::Service {
+            action: ServiceAction::Install(options),
+        }) = args.connection
+        else {
+            panic!("expected service install command");
+        };
+        assert_eq!(options.scope, ServiceScope::User);
+        assert_eq!(options.name.as_deref(), Some("abl-evcc-keller"));
     }
 }

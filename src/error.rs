@@ -21,7 +21,10 @@ pub enum Error {
     },
 
     /// The provided Modbus address is outside permissible range (1..=247, or 0 for broadcast).
-    #[error("The address value {0} is outside the permissible range (0, 1..=247)")]
+    #[error(
+        "The address value {0} is outside the permissible range (0, 1..={MAX_MODBUS})",
+        MAX_MODBUS = crate::protocol::Address::MAX_MODBUS
+    )]
     AddressOutOfRange(u8),
 
     /// The provided baud rate is not supported.

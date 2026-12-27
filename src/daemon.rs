@@ -1,207 +1,201 @@
-use abl_evcc_lib::tokio_async::AsyncAsciiClient;
-use anyhow::Result;
-use log::{error, info, warn};
+use crate::{
+    commandline::{DaemonOutput, OutputFormat},
+    config::{DaemonConfig, MqttSettings},
+    mqtt,
+};
+use abl_evcc_lib::{
+    protocol::Evcc2Firmware,
+    telemetry::{AblEvccSnapshot, DEVICE_TYPE},
+    tokio_async::AsyncAsciiClient,
+};
+use anyhow::{Context, Result};
+use async_trait::async_trait;
+use device_daemon_core::{
+    mqtt::{MqttClient, MqttControlMessage, MqttOutput},
+    CommandEffect, ConsoleOutput, DaemonConfig as CoreDaemonConfig, Device, EitherOutput,
+    HardwareStatus, Output as CoreOutput,
+};
 use std::time::Duration;
 
-use crate::{commandline, mqtt};
-
-enum DaemonEvent {
-    Tick,
-    Message(Option<mqtt::IncomingMessage>),
-    MqttConnection(Result<Option<bool>, tokio::sync::watch::error::RecvError>),
-    Reconnect,
-    Shutdown(std::io::Result<()>),
+enum WallboxOutput {
+    Structured(EitherOutput<ConsoleOutput, MqttOutput>),
+    Text,
 }
 
-async fn update_wallbox_availability(
-    publisher: Option<&mqtt::MqttPublisher>,
-    previous: &mut Option<bool>,
-    available: bool,
-) {
-    if *previous == Some(available) {
-        return;
-    }
-    *previous = Some(available);
-
-    if let Some(publisher) = publisher {
-        if let Err(error) = publisher
-            .publish_wallbox_availability(Some(available))
-            .await
-        {
-            error!("Failed to publish wallbox availability: {error}");
+#[async_trait]
+impl CoreOutput<AblEvccSnapshot> for WallboxOutput {
+    async fn publish(&mut self, snapshot: &AblEvccSnapshot) -> Result<()> {
+        match self {
+            Self::Structured(output) => output.publish(snapshot).await,
+            Self::Text => {
+                println!("{}", snapshot.measurements);
+                Ok(())
+            }
         }
+    }
+
+    async fn hardware_status(&mut self, status: HardwareStatus) -> Result<()> {
+        match self {
+            Self::Structured(output) => <EitherOutput<ConsoleOutput, MqttOutput> as CoreOutput<
+                AblEvccSnapshot,
+            >>::hardware_status(output, status)
+            .await,
+            Self::Text => Ok(()),
+        }
+    }
+
+    async fn shutdown(&mut self) -> Result<()> {
+        match self {
+            Self::Structured(output) => {
+                <EitherOutput<ConsoleOutput, MqttOutput> as CoreOutput<AblEvccSnapshot>>::shutdown(
+                    output,
+                )
+                .await
+            }
+            Self::Text => Ok(()),
+        }
+    }
+}
+
+struct WallboxDevice<'a> {
+    client: &'a mut AsyncAsciiClient,
+    mqtt_client: Option<MqttClient>,
+    mqtt_config: &'a MqttSettings,
+    poll_interval: Duration,
+    firmware: Option<Evcc2Firmware>,
+    has_connected: bool,
+}
+
+#[async_trait]
+impl Device<MqttControlMessage> for WallboxDevice<'_> {
+    type Snapshot = AblEvccSnapshot;
+
+    async fn connect(&mut self) -> Result<()> {
+        if self.has_connected {
+            self.client
+                .reconnect()
+                .await
+                .context("Failed to reconnect to EVCC2 wallbox")?;
+        }
+        self.has_connected = true;
+        self.firmware = self.client.read_firmware().await.ok();
+        if let Some(mqtt) = &self.mqtt_client {
+            if let Err(error) = mqtt
+                .publish_daemon_poll_interval(self.poll_interval.as_secs())
+                .await
+            {
+                log::warn!("Failed to publish daemon poll interval: {error:#}");
+            }
+        }
+        Ok(())
+    }
+
+    async fn poll(&mut self) -> Result<AblEvccSnapshot> {
+        let measurements = self
+            .client
+            .read_measurements()
+            .await
+            .context("Failed to read EVCC2 measurements")?;
+        Ok(AblEvccSnapshot {
+            measurements,
+            firmware: self.firmware.map(Into::into),
+        })
+    }
+
+    async fn handle_command(
+        &mut self,
+        command: device_daemon_core::mqtt::MqttControlMessage,
+        connected: bool,
+    ) -> Result<CommandEffect> {
+        let Some(mqtt_client) = &self.mqtt_client else {
+            return Ok(CommandEffect::Continue);
+        };
+        mqtt::handle_command(
+            self.mqtt_config,
+            mqtt_client,
+            self.client,
+            command,
+            connected,
+            &mut self.poll_interval,
+        )
+        .await
+    }
+
+    fn poll_interval(&self) -> Option<Duration> {
+        Some(self.poll_interval)
     }
 }
 
 pub async fn run(
     client: &mut AsyncAsciiClient,
-    output: commandline::DaemonOutput,
+    output: DaemonOutput,
     interval: Duration,
     no_json: bool,
+    output_format: Option<OutputFormat>,
+    mqtt_config: &MqttSettings,
+    daemon_config: &DaemonConfig,
 ) -> Result<()> {
-    anyhow::ensure!(
-        !interval.is_zero(),
-        "Polling interval must be greater than zero"
-    );
-    let (mqtt_publisher, mut incoming, mut mqtt_connection) = match &output {
-        commandline::DaemonOutput::Mqtt { mqtt_config } => {
-            let (publisher, receiver, connection) = mqtt::MqttPublisher::new(mqtt_config).await?;
-            (Some(publisher), Some(receiver), Some(connection))
+    let interval = if interval.is_zero() {
+        daemon_config.poll_interval
+    } else {
+        interval
+    };
+    let core_output_format = output_format.unwrap_or(OutputFormat::Json);
+
+    let (output, mqtt_client, control_receiver) = match output {
+        DaemonOutput::Console if no_json => (WallboxOutput::Text, None, None),
+        DaemonOutput::Console => (
+            WallboxOutput::Structured(EitherOutput::First(ConsoleOutput::new(core_output_format))),
+            None,
+            None,
+        ),
+        DaemonOutput::Mqtt => {
+            let mut output_config = mqtt_config.core.clone();
+            output_config.allow_control |= mqtt_config.allow_reset;
+            let filter = format!("{}/command/#", output_config.topic);
+            let mut mqtt_output = MqttOutput::new(
+                &output_config,
+                DEVICE_TYPE,
+                core_output_format,
+                Some(filter),
+                true,
+            )
+            .context("Failed to initialize shared MQTT output")?;
+            let mqtt_client = mqtt_output.client();
+            let control_receiver = if mqtt_config.core.allow_control
+                || mqtt_config.allow_reset
+                || mqtt_config.core.allow_daemon_control
+            {
+                mqtt_output.take_control_receiver()
+            } else {
+                None
+            };
+            (
+                WallboxOutput::Structured(EitherOutput::Second(mqtt_output)),
+                Some(mqtt_client),
+                control_receiver,
+            )
         }
-        commandline::DaemonOutput::Console => (None, None, None),
     };
 
-    let mut wallbox_available = None;
-    if let Some(publisher) = &mqtt_publisher {
-        if let Err(error) = publisher.publish_wallbox_availability(None).await {
-            error!("Failed to publish initial wallbox availability: {error}");
-        }
-    }
+    let device = WallboxDevice {
+        client,
+        mqtt_client,
+        mqtt_config,
+        poll_interval: interval,
+        firmware: None,
+        has_connected: false,
+    };
 
-    let mut firmware = client.read_firmware().await.ok();
-    let mut poll_interval = tokio::time::interval(interval);
-    poll_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut reconnect_at = None;
-    let mut reconnect_delay = Duration::from_secs(1);
-    let shutdown = tokio::signal::ctrl_c();
-    tokio::pin!(shutdown);
-
-    loop {
-        let event = tokio::select! {
-            _ = poll_interval.tick(), if reconnect_at.is_none() => DaemonEvent::Tick,
-            _ = tokio::time::sleep_until(
-                reconnect_at.unwrap_or_else(tokio::time::Instant::now)
-            ), if reconnect_at.is_some() => DaemonEvent::Reconnect,
-            message = async {
-                incoming
-                    .as_mut()
-                    .expect("message branch is enabled only with an MQTT receiver")
-                    .recv()
-                    .await
-            }, if incoming.is_some() && reconnect_at.is_none() => DaemonEvent::Message(message),
-            connection = async {
-                let receiver = mqtt_connection
-                    .as_mut()
-                    .expect("MQTT connection branch requires a receiver");
-                receiver
-                    .changed()
-                    .await
-                    .map(|()| *receiver.borrow_and_update())
-            }, if mqtt_connection.is_some() => DaemonEvent::MqttConnection(connection),
-            result = &mut shutdown => DaemonEvent::Shutdown(result),
-        };
-
-        match event {
-            DaemonEvent::Tick => match client.read_measurements().await {
-                Ok(measurements) => {
-                    update_wallbox_availability(
-                        mqtt_publisher.as_ref(),
-                        &mut wallbox_available,
-                        true,
-                    )
-                    .await;
-                    match &output {
-                        commandline::DaemonOutput::Console => {
-                            if no_json {
-                                println!("{measurements}");
-                            } else {
-                                match serde_json::to_string_pretty(&measurements) {
-                                    Ok(json) => println!("{json}"),
-                                    Err(error) => {
-                                        error!("Failed to serialize measurements: {error}")
-                                    }
-                                }
-                            }
-                        }
-                        commandline::DaemonOutput::Mqtt { .. } => {
-                            if let Some(publisher) = &mqtt_publisher {
-                                if let Err(error) = publisher
-                                    .publish_measurements(&measurements, firmware.as_ref())
-                                    .await
-                                {
-                                    error!("Failed to publish measurements to MQTT: {error}");
-                                }
-                            }
-                        }
-                    }
-                }
-                Err(error) => {
-                    error!("Error reading measurements from EVCC2/3 device: {error}");
-                    warn!("Scheduling wallbox reconnect in {reconnect_delay:?}");
-                    reconnect_at = Some(tokio::time::Instant::now() + reconnect_delay);
-                    update_wallbox_availability(
-                        mqtt_publisher.as_ref(),
-                        &mut wallbox_available,
-                        false,
-                    )
-                    .await;
-                }
-            },
-            DaemonEvent::Message(Some(message)) => {
-                if let Some(publisher) = &mqtt_publisher {
-                    if publisher.handle_message(message, client).await {
-                        warn!(
-                            "Wallbox command failed; scheduling a reconnect in {reconnect_delay:?}"
-                        );
-                        reconnect_at = Some(tokio::time::Instant::now() + reconnect_delay);
-                        update_wallbox_availability(Some(publisher), &mut wallbox_available, false)
-                            .await;
-                    }
-                }
-            }
-            DaemonEvent::Message(None) => {
-                warn!("MQTT control message channel closed; continuing without messages.");
-                incoming = None;
-            }
-            DaemonEvent::MqttConnection(Ok(Some(true))) => {
-                if let Some(publisher) = &mqtt_publisher {
-                    if let Err(error) = publisher.publish_mqtt_availability(true).await {
-                        error!("Failed to publish MQTT daemon online state: {error}");
-                    }
-                    if let Err(error) = publisher
-                        .publish_wallbox_availability(wallbox_available)
-                        .await
-                    {
-                        error!("Failed to publish wallbox availability: {error}");
-                    }
-                }
-            }
-            DaemonEvent::MqttConnection(Ok(Some(false))) => {
-                info!("MQTT connection lost; broker will mark daemon offline.");
-            }
-            DaemonEvent::MqttConnection(Ok(None)) => {}
-            DaemonEvent::MqttConnection(Err(_)) => {
-                warn!("MQTT connection status channel closed.");
-                mqtt_connection = None;
-            }
-            DaemonEvent::Reconnect => match client.reconnect().await {
-                Ok(()) => {
-                    info!("Wallbox connection re-established.");
-                    firmware = client.read_firmware().await.ok();
-                    reconnect_at = None;
-                    reconnect_delay = Duration::from_secs(1);
-                }
-                Err(error) => {
-                    error!("Failed to reconnect to wallbox: {error}");
-                    reconnect_at = Some(tokio::time::Instant::now() + reconnect_delay);
-                    reconnect_delay = (reconnect_delay * 2).min(Duration::from_secs(30));
-                }
-            },
-            DaemonEvent::Shutdown(Ok(())) => {
-                info!("Received shutdown signal. Stopping daemon gracefully...");
-                break;
-            }
-            DaemonEvent::Shutdown(Err(error)) => {
-                warn!("Failed to listen for Ctrl-C: {error}");
-                break;
-            }
-        }
-    }
-
-    if let Some(publisher) = mqtt_publisher {
-        publisher.disconnect().await;
-    }
-
-    info!("Modbus ASCII Daemon stopped cleanly.");
-    Ok(())
+    device_daemon_core::run(
+        device,
+        output,
+        control_receiver,
+        CoreDaemonConfig {
+            poll_interval: interval,
+            ..CoreDaemonConfig::default()
+        },
+    )
+    .await
+    .context("Shared device daemon stopped with an error")
 }

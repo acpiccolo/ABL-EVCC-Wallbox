@@ -368,7 +368,12 @@ Liest Firmware, System-Flags und alle Messwerte in einem einzigen Aufruf aus.
 ---
 
 ### `daemon` (Console & MQTT)
-Führt eine kontinuierliche Abfrage im konfigurierten Intervall durch (z. B. alle 2 Sekunden).
+Führt eine kontinuierliche Abfrage im konfigurierten Intervall durch (Standard: 5 Sekunden).
+
+Der Prozess kann mit `service install`, `service start`, `service stop`,
+`service status`, `service list` und `service uninstall` als Betriebssystemdienst
+verwaltet werden. Die gemeinsame Implementierung liegt in `device-daemon-core`;
+für eine systemweite Installation ist `--run-as BENUTZER` erforderlich.
 
 - **Console-Modus:**
   ```bash
@@ -376,22 +381,34 @@ Führt eine kontinuierliche Abfrage im konfigurierten Intervall durch (z. B. all
   ```
 - **MQTT-Modus:**
   ```bash
-  abl-evcc tcp 192.168.3.128:8899 daemon mqtt --mqtt-config mqtt.yaml
+  abl-evcc tcp 192.168.3.128:8899 daemon mqtt
   ```
-- **Veröffentlichte MQTT-Topics:**
-  - `<topic>/status`: Zeichen (`A`, `B`, `C`, `D`, `E`, `F`)
-  - `<topic>/status_code`: Hex-Code (`0x00A1`, `0x00B1`, `0x00C2`, etc.)
-  - `<topic>/status_description`: Textbeschreibung des Zustands
-  - `<topic>/ev_connected`: Boolean (`true`/`false`)
-  - `<topic>/configured_current`: Stromvorgabe in Ampere pro Phase
-  - `<topic>/enabled`: Boolean (`true`, wenn Strom $\ge 6{,}0\,\text{A}$)
-  - `<topic>/current_l1`, `current_l2`, `current_l3`: Phasenströme in Ampere
-  - `<topic>/power`: Gesamt-Wirkleistung in Watt
-  - `<topic>/JSON`: Vollständiges JSON-Messwertobjekt
+- **Veröffentlichte MQTT-Topics:** `<topic>/daemon_state` und
+  `<topic>/device_state` melden den Status von Daemon und Wallbox;
+  `<topic>/daemon_config/poll_interval_secs` enthält das aktuelle Intervall.
+  Messwerte und Firmware werden als JSON-Hülle auf `<topic>/telemetry` oder
+  bei `--format individual` einzeln unter `<topic>/telemetry/` veröffentlicht.
 
-- **MQTT-Fernsteuerung (wenn `allow_control: true` in `mqtt.yaml`):**
-  - `<topic>/set/current`: Stromeinstellung in **Ampere pro Phase** (z. B. `16.0` oder `0.0`). Gedeckelt durch `max_current`.
-  - `<topic>/set/power`: Leistungseinstellung in **Watt für 3 Phasen** (z. B. `11000` oder `0`). Gedeckelt durch `max_current`.
-  - `<topic>/set/enable`: `"true"` (aktiviert das Laden mit `max_current` pro Phase) oder `"false"` (Ladestopp).
-  - `<topic>/set/wake_up`: `"true"` (führt Wake-Up-Sequenz E0 -> A1 aus).
-  - `<topic>/set/reset`: `"true"` (startet den Controller neu).
+- **Daemon-Steuerung** (mit `allow_daemon_control: true` in `config.yml`):
+  - `<topic>/command/daemon/poll_interval_secs/set`: JSON-Objekt mit `seconds`
+    als Ganzzahl von 1 bis 86400 oder einfacher Ganzzahl-Payload (z. B. `30`);
+    gilt bis zum Neustart. Eine JSON-`request_id` wird im Ergebnis gespiegelt,
+    bei einfachem Payload ist sie `null`.
+  - `<topic>/command/daemon/read_now`: Leere Nachricht oder JSON-Objekt fordert
+    eine sofortige Messung an.
+  - `<topic>/command/result`: Bestätigung bzw. Ablehnungsgrund.
+
+- **Wallbox-Steuerung** (mit `allow_control: true` in `config.yml`):
+  - Alle Befehle akzeptieren den bisherigen einfachen Wert oder ein JSON-Objekt
+    mit `value` und optionaler `request_id` (z. B.
+    `{"value":16.0,"request_id":"set-1"}`). Die Ergebnisnachricht gibt die ID
+    zurück; bei einfachem Payload ist sie `null`.
+  - `<topic>/command/device/current`: Strom in **Ampere pro Phase** (z. B.
+    `16.0` oder `0.0`); begrenzt durch `max_current`.
+  - `<topic>/command/device/power`: Leistung in **Watt für 3 Phasen** (z. B.
+    `11000` oder `0`); begrenzt durch `max_current`.
+  - `<topic>/command/device/enable`: `"true"` aktiviert mit `max_current`,
+    `"false"` deaktiviert das Laden.
+  - `<topic>/command/device/wake_up`: `"true"` führt die CP-Wake-up-Sequenz aus.
+  - `<topic>/command/device/reset`: `"true"` startet den Controller neu;
+    benötigt `allow_reset: true` und ist standardmäßig deaktiviert.

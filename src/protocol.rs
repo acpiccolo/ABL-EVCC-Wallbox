@@ -111,7 +111,9 @@ pub struct Address(u8);
 
 impl Address {
     pub const BROADCAST: u8 = 0;
-    pub const MIN: u8 = 1;
+    /// Minimum standard Modbus slave address.
+    pub const MIN_MODBUS: u8 = 1;
+    pub const MIN: u8 = Self::MIN_MODBUS;
     /// Maximum device ID defined in official ABL documentation (0x10 = 16)
     pub const MAX: u8 = 16;
     /// Maximum standard Modbus slave address (247)
@@ -124,7 +126,7 @@ impl Address {
 
 impl Default for Address {
     fn default() -> Self {
-        Self(1)
+        Self(Self::MIN_MODBUS)
     }
 }
 

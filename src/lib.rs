@@ -10,6 +10,9 @@
 mod error;
 pub mod protocol;
 
+#[cfg(feature = "telemetry")]
+pub mod telemetry;
+
 pub use error::Error;
 
 #[cfg(feature = "tokio-sync")]

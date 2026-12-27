@@ -19,13 +19,14 @@ required-features = ["bin-dependencies"]
 default = ["bin-dependencies"]
 bin-dependencies = [
     "serde",
+    "telemetry",
     "tokio-async",
+    "dep:async-trait",
+    "dep:device-daemon-core",
     "clap/derive",
     "dep:clap-verbosity-flag",
     "dep:flexi_logger",
-    "dep:fundu",
     "dep:log",
-    "dep:rumqttc-v4-next",
     "dep:serde_json",
     "dep:yaml_serde",
     "tokio/io-std",
@@ -34,24 +35,37 @@ bin-dependencies = [
     "tokio/signal",
     "tokio/sync",
 ]
-serde = ["dep:serde"]
-tokio-sync = ["dep:anyhow", "dep:log", "dep:tokio-serial"]
-tokio-async = ["dep:anyhow", "dep:tokio", "dep:tokio-serial", "tokio/io-util", "tokio/net", "tokio/time"]
+serde = ["serde/derive"]
+telemetry = ["dep:device-daemon-core"]
+tokio-sync = ["telemetry", "dep:anyhow", "dep:log", "dep:tokio-serial"]
+tokio-async = [
+    "telemetry",
+    "dep:anyhow",
+    "dep:tokio",
+    "dep:tokio-serial",
+    "tokio/io-util",
+    "tokio/net",
+    "tokio/time",
+]
 
 [dependencies]
 thiserror = "2"
+async-trait = { version = "0.1", optional = true }
 tokio-serial = { version = "5", optional = true }
 anyhow = { version = "1", optional = true }
 log = { version = "0.4", optional = true }
 clap = { version = "4", optional = true }
 clap-verbosity-flag = { version = "3", optional = true }
 flexi_logger = { version = "0.32", optional = true }
-fundu = { version = "2", features = ["custom"], optional = true }
-rumqttc-v4-next = { version = "0.34", features = ["use-rustls"], optional = true }
+device-daemon-core = { version = "0.0.2", features = ["logging", "serial-scan", "service-cli"], optional = true }
 serde_json = { version = "1", optional = true }
-serde = { version = "1", features = ["derive"], optional = true }
+serde = { version = "1", features = ["derive"] }
 yaml_serde = { version = "0.10", optional = true }
 tokio = { version = "1", default-features = false, optional = true }
 
 [dev-dependencies]
+serde_json = "1"
 tokio = { version = "1", features = ["full"] }
+
+[patch.crates-io]
+device-daemon-core = { path = "../device-daemon-core" }

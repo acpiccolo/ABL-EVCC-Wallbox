@@ -1,0 +1,76 @@
+# Complete ABL wallbox configuration. CLI options override values in this file.
+
+connection:
+  # "tcp" for a transparent serial-to-TCP adapter, or "serial" for RS485.
+  mode: serial
+  # Modbus operation timeout; must be > 0. No configured maximum.
+  timeout: 3s
+  # Retry/inter-frame delay. Zero is allowed; no configured maximum.
+  delay: 100ms
+  tcp:
+    # Socket address in host:port form.
+    address: 127.0.0.1:8899
+    # Modbus slave ID; valid range: 0..=247 (0 is broadcast).
+    slave: 1
+  serial:
+    # Without an override, Linux uses /dev/ttyUSB0 and Windows uses COM1.
+    # Uncomment exactly one only to use a different device:
+    # device: /dev/ttyUSB0
+    # device: COM1
+    # Serial baud rate; minimum: 1, maximum depends on the OS/adapter.
+    baud_rate: 38400
+    # Modbus slave ID; valid range: 0..=247 (0 is broadcast).
+    address: 1
+    # Serial framing: 8e1 = even parity/1 stop bit;
+    # 8n1 = no parity/1 stop bit; 8o1 = odd parity/1 stop bit;
+    # 8n2 = no parity/2 stop bits. Uppercase spellings are also accepted.
+    parity_and_stop_bit: 8e1
+
+daemon:
+  # Poll interval; valid range: 1s..=24h.
+  poll_interval: 5s
+
+output:
+  # Daemon output: "console" or "mqtt".
+  mode: console
+  # Daemon format: "json" or "individual" values/topics.
+  format: json
+
+mqtt:
+  # Broker host; must not be empty.
+  host: localhost
+  # Broker TCP port; valid range: 1..=65535.
+  port: 1883
+  # Use TLS.
+  tls: false
+  # Optional broker credentials; password requires username.
+  # username: mqtt_user
+  # password: mqtt_password
+  # Base topic; must not be empty or contain MQTT wildcards (+ or #).
+  topic: abl-evcc/garage/wallbox
+  # MQTT client ID; must not be empty.
+  client_id: abl-evcc-wallbox
+  # Telemetry QoS; valid values: 0, 1, or 2.
+  # Status/config topics always use retained QoS 1.
+  qos: 0
+  # Keep-alive; must be whole seconds in the range 1s..=65535s.
+  keep_alive: 30s
+
+  # Permit daemon interval/read-now commands.
+  allow_daemon_control: false
+  # Permit wallbox control commands.
+  allow_control: false
+  # Permit wallbox reset command; independent of allow_control.
+  allow_reset: false
+  # Maximum MQTT current/power setpoint in amperes per phase.
+  # Must be finite and >= 0. Wallbox commands accept 0A or 6A..=80A;
+  # enabling charging requires max_current to be within 6A..=80A.
+  max_current: 7.0
+
+# MQTT settings can also be overridden with MQTT_HOST, MQTT_PORT, MQTT_TLS,
+# MQTT_USERNAME, MQTT_PASSWORD, MQTT_TOPIC, MQTT_CLIENT_ID, MQTT_QOS,
+# MQTT_KEEP_ALIVE, MQTT_KEEP_ALIVE_SECS, MQTT_ALLOW_CONTROL, and
+# MQTT_ALLOW_DAEMON_CONTROL. MQTT_KEEP_ALIVE accepts human-readable durations;
+# MQTT_KEEP_ALIVE_SECS remains a backward-compatible seconds-only override.
+# Services use the saved config file and do not inherit the environment of the
+# shell that installed them.

@@ -63,18 +63,6 @@ For more detailed information, please refer to the official documentation and re
 | **Data Format** | 8E1 (Default: Even parity, 8 data bits, 1 stop bit), 8N1, 8O1, 8N2 |
 | **Device Slave Address** | 1 to 16 (Default: 1, Broadcast: 0, Modbus max: 247) |
 
-### Modbus ASCII Registers
-
-| Register | Name / Function | Type | Description |
-|:---:|:---|:---:|:---|
-| **`0x0001`** | Read Device ID & Firmware | Read (2 words) | Hardware/PCBA revision, firmware version, and hardware flags (internal current sensor, RDC-MD, contactor monitor). |
-| **`0x0003`** | Read Modbus Settings | Read (1 word) | Current baud rate (9600..57600 Bd), parity (None/Odd/Even), and stop bits (1 or 2). |
-| **`0x0004`** | Read State Machine Status | Read (1 word) | Detailed state machine position: `0xA1` (Waiting for EV), `0xB1` (EV asking for charge), `0xB2` (EV permitted to charge), `0xC2` (Charging), error codes `0xF1`–`0xFB`. |
-| **`0x0005`** | Modify State / Reset | Write (1 word) | `0xE0E0` (jump to E0 outlet disabled), `0xA1A1` (jump to A1 waiting for EV), `0x5A5A` (restart controller). Used for vehicle wake-up and reset. |
-| **`0x0006`** | Read System Flags | Read (2 words) | State machine pointer, contactor feedback, upstream communication status, load imbalance, and overtemperature indicators. |
-| **`0x0014`** | Set Maximum Current / Duty Cycle | Write (1 word) | Duty cycle in 0.1% steps (`Amperes / 0.06`). `1000` (`0x03E8`) = disabled / charging prohibited. |
-| **`0x002E`** | Full Status & Phase Currents | Read (5 words) | Status byte, EV connection flag, configured current, and 3-phase currents in 0.1A resolution (`I_L1`, `I_L2`, `I_L3`). |
-
 > [!NOTE]
 > **EEPROM Commands / Configuration:**
 > EEPROM commands are deliberately not implemented in this library and CLI tool because they are not officially documented. To configure EEPROM parameters and internal settings, please use the official ABL configuration software **CONFCAB**, which can be downloaded from [https://wallbox.com/ablmobility/downloads](https://wallbox.com/ablmobility/downloads).
@@ -236,23 +224,55 @@ Sends command `0x5A5A` to restart the EVCC2 controller (prompts for confirmation
 abl-evcc tcp 192.168.3.128:8899 reset --force
 ```
 
-#### Bus Scan for Wallbox (`scan` and `serial-scan`)
-Scans address range 0..=16 (checking default 38400 8E1 ID 1 and broadcast 0 first, then cycling through other baud rates/parities):
+#### Bus Scan for Wallbox (`scan`)
+The serial scan checks the default 38400 8E1 settings first, then other supported
+baud rates and parities, probing slave ID 1, broadcast ID 0, and the requested
+address range:
 ```sh
-abl-evcc serial-scan --device /dev/ttyUSB0 --force
+abl-evcc serial --device /dev/ttyUSB0 scan --force
 ```
+The TCP scan searches slave IDs on an existing TCP connection:
+```sh
+abl-evcc tcp 192.168.3.128:8899 scan --max-address 31 --force
+```
+Both scans use `device-daemon-core` orchestration; ABL supplies the protocol
+probe that recognizes its wallbox.
 
 ---
 
 ### Daemon Mode with MQTT
 
 You can also run the tool as a daemon that periodically polls the wallbox and publishes measurements to an MQTT broker, or logs them to the console.
-Polling defaults to 5 seconds and can be changed with `--poll-interval`.
+Running `abl-evcc` without a connection subcommand starts the daemon using
+`config.yml`. Its polling interval defaults to 5 seconds and can be changed in
+the configuration or with `--poll-interval`.
 
 If wallbox communication is lost while the daemon is running, it retries the
 TCP or serial connection with an increasing delay (up to 30 seconds). Polling
 and MQTT control commands resume after reconnection; restarting the daemon is
 not normally required.
+Polling, reconnection, graceful shutdown, and MQTT availability/publication use
+the shared `device-daemon-core` infrastructure.
+
+### Operating-System Service
+
+The shared service commands install, start, stop, list, report status, and
+uninstall daemon instances. Service scope defaults to `system`; system-wide
+installation requires an explicit non-root account with `--run-as`.
+
+```sh
+abl-evcc --config /etc/abl-evcc/garage.yml service install \
+  --name abl-evcc-garage --run-as wallbox
+abl-evcc service list
+abl-evcc service status
+abl-evcc service uninstall --name abl-evcc-garage
+```
+
+Use `--scope user` for a user service; `--run-as` is only used for system
+services. `service status` without `--name` shows all ABL wallbox instances,
+and `service uninstall` without `--name` lists them but removes nothing.
+Listing is supported through `systemctl` on systemd hosts. Management logic is
+shared with `steca-mqtt` through `device-daemon-core`.
 
 - **Log to Console:**
   ```sh
@@ -261,40 +281,57 @@ not normally required.
 
 - **Publish to MQTT:**
   ```sh
-  abl-evcc tcp 192.168.3.128:8899 daemon mqtt --mqtt-config /path/to/mqtt.yaml
+  abl-evcc tcp 192.168.3.128:8899 daemon mqtt
   ```
-  If `--mqtt-config` is omitted, `mqtt.yaml` is loaded from the current working directory.
 
-### MQTT Configuration
+Use `--format json` or `--format individual` before `console`/`mqtt` to select
+JSON or individual values; without the option, `output.format` in `config.yml`
+is used.
+JSON MQTT mode publishes the snapshot on `<topic>/telemetry`; individual mode
+publishes retained measurement and firmware leaves below
+`<topic>/telemetry/measurements/` and `<topic>/telemetry/firmware/`.
 
-Copy [`mqtt-example.yaml`](./mqtt-example.yaml) to `mqtt.yaml`; the daemon loads
-that file from the current directory unless `--mqtt-config <PATH>` is supplied.
-The example shows every shared setting and the optional ABL control settings.
-TLS uses Rustls. The daemon keeps running if the broker is unavailable and
-reconnects automatically.
+### Configuration
 
-The shared settings are `host` (`localhost`), `port` (`1883`), `tls` (`false`),
-optional `username` and `password`, `topic` (`abl-evcc`), `client_id`
-(`abl-evcc`), `qos` (`0`, `1`, or `2`; default `0`), and `keep_alive_secs`
-(`30`). Environment overrides are `MQTT_HOST`, `MQTT_PORT`, `MQTT_TLS`,
-`MQTT_USERNAME`, `MQTT_PASSWORD`, `MQTT_TOPIC`, `MQTT_CLIENT_ID`, `MQTT_QOS`,
-and `MQTT_KEEP_ALIVE_SECS`.
+The required [`config.yml`](./config.yml) contains connection, daemon, output,
+and MQTT settings in one file. Use `--config <PATH>` or `-c <PATH>` to load it
+from elsewhere. CLI options override the file. The MQTT section includes broker
+credentials and control permissions; TLS uses Rustls. The daemon keeps running
+if the broker is unavailable and reconnects automatically.
 
-All five device daemons use the same retained MQTT contract:
+The top-level sections are `connection` (`mode`, TCP and serial parameters,
+`timeout` and `delay`), `daemon` (`poll_interval`), `output` (`mode` and
+`format`), and `mqtt`. MQTT defaults include host `localhost`, port `1883`,
+TLS disabled, QoS `0`, and keep-alive `30` seconds. Environment overrides are
+`MQTT_HOST`, `MQTT_PORT`, `MQTT_TLS`, `MQTT_USERNAME`, `MQTT_PASSWORD`,
+`MQTT_TOPIC`, `MQTT_CLIENT_ID`, `MQTT_QOS`, `MQTT_KEEP_ALIVE`,
+`MQTT_ALLOW_CONTROL`, `MQTT_ALLOW_DAEMON_CONTROL`, `MQTT_ALLOW_RESET`, and
+`MQTT_MAX_CURRENT`.
+`MQTT_KEEP_ALIVE` accepts human-readable durations. The old
+`MQTT_KEEP_ALIVE_SECS` environment variable remains supported as a
+seconds-only alias.
+Configuration duration values use human-readable units, for example
+`timeout: 3s`, `delay: 100ms`, and `poll_interval: 5s`.
 
-- `<topic>/availability`: daemon status `online`/`offline`, retained at QoS 1;
+The daemon publishes this shared retained MQTT contract:
+
+- `<topic>/daemon_state`: daemon status `online`/`offline`, retained at QoS 1;
   `offline` is also the MQTT Last Will.
-- `<topic>/device/availability`: device status `online`/`offline`/`unknown`,
+- `<topic>/device_state`: device status `online`/`offline`/`unknown`,
   retained at QoS 1.
-- `<topic>/state`: retained at the configured telemetry QoS, with a JSON
-  envelope containing `schema_version`, `device`, `timestamp_unix_ms`, and
-  `values`.
+- `<topic>/daemon_config/poll_interval_secs`: current effective poll interval
+  in seconds, retained at QoS 1.
+- `<topic>/telemetry`: retained at the configured telemetry QoS, with a JSON
+  envelope containing `device`, `timestamp_unix_ms`, and `values`.
+- `<topic>/telemetry/<metric>`: retained individual values when
+  `--format individual` is selected.
+- `<topic>/command/result`: JSON command result with status and, when available,
+  a request ID, resulting poll interval, or rejection/error reason.
 
 Example envelope shape (`values` contains device-specific readings):
 
 ```json
 {
-  "schema_version": 1,
   "device": "abl_evcc",
   "timestamp_unix_ms": 1730000000000,
   "values": {}
@@ -302,14 +339,32 @@ Example envelope shape (`values` contains device-specific readings):
 ```
 
 For example, the ABL `values` object contains `measurements` and, when available,
-`firmware`. The old individual measurement topics and `<topic>/JSON` are no
-longer published; migrate consumers to `<topic>/state`.
+`firmware`. Use `--format json` for the JSON envelope or
+`--format individual` for separate telemetry topics.
+
+#### Daemon Commands
+
+Daemon control is opt-in with `allow_daemon_control: true` (default: `false`).
+When enabled, the daemon subscribes to `<topic>/command/daemon/#`:
+
+- `<topic>/command/daemon/poll_interval_secs/set`: JSON such as
+  `{"seconds":30,"request_id":"poll-1"}` or a plain integer such as `30`
+  changes the interval until restart. Valid values are 1 second through 24
+  hours.
+- `<topic>/command/daemon/read_now`: an empty payload or JSON object such as
+  `{"request_id":"read-1"}` requests an immediate measurement.
+
+The daemon acknowledges commands on `<topic>/command/result`; read requests
+receive `accepted`, while interval changes receive `applied`.
 
 #### Device-Specific MQTT Behavior
 
-When `allow_control: true` is configured (default: `false`), the daemon
-subscribes to `<topic>/set/#` and accepts:
+When `allow_control: true` is configured (default: `false`), device commands
+are accepted below `<topic>/command/device/`:
 
+- Each command accepts its existing plain value or a JSON object with `value`
+  and optional `request_id`, for example `{"value":16.0,"request_id":"set-1"}`.
+  The result echoes a JSON request ID; plain values receive `request_id: null`.
 - `current`: Set current in amperes per phase (`16.0`, `7.5`, or `0.0` to stop); capped by `max_current`.
 - `power`: Set three-phase power in watts; capped by `max_current`.
 - `enable`: `true`/`on` enables at `max_current`; `false`/`off` disables.
@@ -317,13 +372,13 @@ subscribes to `<topic>/set/#` and accepts:
 - `reset`: `true`/`1` restarts the controller; requires `allow_reset: true`.
 
 Reset can interrupt a charging session and has no interactive confirmation.
-It is separately disabled by default, even when general control is enabled.
-Use broker ACLs to restrict access. Control commands and telemetry polls are
-handled serially to avoid concurrent access to the RS485 bus.
+It can be enabled independently, but is disabled by default. Use broker ACLs to
+restrict access. Control commands and telemetry polls are handled serially to
+avoid concurrent access to the RS485 bus.
 
-The ABL-specific settings are `allow_control` (`false`), `allow_reset` (`false`),
-and `max_current` (`1.0` A per phase). These can be overridden with
-`MQTT_ALLOW_CONTROL`, `MQTT_ALLOW_RESET`, and `MQTT_MAX_CURRENT`.
+The ABL-specific settings are `allow_control` (`false`), `allow_daemon_control`
+(`false`), `allow_reset` (`false`), and `max_current` (7.0 A per phase in the
+checked-in configuration; the fallback when omitted is 1.0 A).
 
 ---
 

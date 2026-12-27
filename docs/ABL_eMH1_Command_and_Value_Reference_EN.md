@@ -364,7 +364,12 @@ Combines `read-firmware`, `read-system-flags`, and measurements in a single call
 ---
 
 ### `daemon` (Console & MQTT)
-Polls the wallbox periodically at the configured interval (default: 2 seconds).
+Polls the wallbox periodically at the configured interval (default: 5 seconds).
+
+The process can be installed and managed as an operating-system service using
+`service install`, `service start`, `service stop`, `service status`,
+`service list`, and `service uninstall`. Service management is shared through
+`device-daemon-core`; system-scoped installation requires `--run-as USER`.
 
 - **Console mode:**
   ```bash
@@ -372,22 +377,33 @@ Polls the wallbox periodically at the configured interval (default: 2 seconds).
   ```
 - **MQTT mode:**
   ```bash
-  abl-evcc tcp 192.168.3.128:8899 daemon mqtt --mqtt-config mqtt.yaml
+  abl-evcc tcp 192.168.3.128:8899 daemon mqtt
   ```
-- **Published MQTT topics:**
-  - `<topic>/status`: Character (`A`, `B`, `C`, `D`, `E`, `F`)
-  - `<topic>/status_code`: Hex code (`0x00A1`, `0x00B1`, `0x00C2`, etc.)
-  - `<topic>/status_description`: Human-readable status description
-  - `<topic>/ev_connected`: Boolean (`true`/`false`)
-  - `<topic>/configured_current`: Target charging current in Amperes per phase
-  - `<topic>/enabled`: Boolean (`true` if current $\ge 6.0\,\text{A}$)
-  - `<topic>/current_l1`, `current_l2`, `current_l3`: Measured phase currents in Amperes
-  - `<topic>/power`: Total calculated active power in Watts
-  - `<topic>/JSON`: Full JSON measurement object
+- **Published MQTT topics:** `<topic>/daemon_state` and `<topic>/device_state`
+  report daemon/device availability; `<topic>/daemon_config/poll_interval_secs`
+  reports the active interval. Measurements and firmware are published as a
+  shared JSON envelope on `<topic>/telemetry`, or as individual leaves under
+  `<topic>/telemetry/` with `--format individual`.
 
-- **Bidirectional remote control (when `allow_control: true` in `mqtt.yaml`):**
-  - `<topic>/set/current`: Sets current in **Amperes per phase** (e.g. `16.0` or `0.0`). Capped by `max_current`.
-  - `<topic>/set/power`: Sets power in **Watts for 3 phases** (e.g. `11000` or `0`). Capped by `max_current`.
-  - `<topic>/set/enable`: `"true"` (enables charging at `max_current` per phase) or `"false"` (stops charging).
-  - `<topic>/set/wake_up`: `"true"` (triggers CP wake-up sequence E0 -> A1).
-  - `<topic>/set/reset`: `"true"` (restarts the charge controller).
+- **Daemon control** (when `allow_daemon_control: true` in `config.yml`):
+  - `<topic>/command/daemon/poll_interval_secs/set`: JSON object with integer
+    `seconds` from 1 to 86400, or a plain integer payload such as `30`; changes
+    the interval until restart. JSON `request_id` is echoed in the result;
+    plain payloads receive `null`.
+  - `<topic>/command/daemon/read_now`: empty payload or JSON object requests an
+    immediate poll.
+  - `<topic>/command/result`: command acceptance/result and rejection reason.
+
+- **Device control** (when `allow_control: true` in `config.yml`):
+  - Each command accepts its existing plain value or a JSON object with `value`
+    and optional `request_id`, e.g. `{"value":16.0,"request_id":"set-1"}`.
+    The result echoes the request ID; plain payloads receive `null`.
+  - `<topic>/command/device/current`: Sets current in **Amperes per phase**
+    (e.g. `16.0` or `0.0`). Capped by `max_current`.
+  - `<topic>/command/device/power`: Sets power in **Watts for 3 phases**
+    (e.g. `11000` or `0`). Capped by `max_current`.
+  - `<topic>/command/device/enable`: `"true"` enables charging at `max_current`;
+    `"false"` disables charging.
+  - `<topic>/command/device/wake_up`: `"true"` triggers CP wake-up sequence.
+  - `<topic>/command/device/reset`: `"true"` restarts the charge controller;
+    requires `allow_reset: true` and is disabled by default.

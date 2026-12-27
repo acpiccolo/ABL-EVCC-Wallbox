@@ -15,6 +15,8 @@ struct TestMqttConfig {
     #[serde(default = "default_allow_control")]
     pub allow_control: bool,
     #[serde(default)]
+    pub allow_daemon_control: bool,
+    #[serde(default)]
     pub allow_reset: bool,
     #[serde(default = "default_max_current")]
     pub max_current: f32,
@@ -55,6 +57,7 @@ host: "localhost"
         assert!(!config.tls);
         assert_eq!(config.topic, "abl-evcc");
         assert!(!config.allow_control);
+        assert!(!config.allow_daemon_control);
         assert!(!config.allow_reset);
         assert_eq!(config.max_current, 1.0);
     }
@@ -67,6 +70,7 @@ port: 1884
 tls: true
 topic: "custom/wallbox"
 allow_control: true
+allow_daemon_control: true
 allow_reset: true
 max_current: 16.5
 "#;
@@ -76,6 +80,7 @@ max_current: 16.5
         assert!(config.tls);
         assert_eq!(config.topic, "custom/wallbox");
         assert!(config.allow_control);
+        assert!(config.allow_daemon_control);
         assert!(config.allow_reset);
         assert_eq!(config.max_current, 16.5);
     }
