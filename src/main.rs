@@ -1,10 +1,9 @@
 use abl_evcc_lib::{protocol as proto, tokio_async::AsyncAsciiClient};
 use anyhow::{Context, Result};
 use clap::Parser;
-use device_daemon_core::service::ServiceAction as CoreServiceAction;
+use device_daemon_core::{effective_serial_delay, SerialFraming};
 use log::*;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, BufReader};
 
 mod commandline;
 mod config;
@@ -12,33 +11,6 @@ mod daemon;
 mod mqtt;
 mod scan;
 mod serial;
-
-/// Calculates the minimum serial inter-frame delay based on baud rate (minimum 3.5 character times).
-/// Reference: <https://minimalmodbus.readthedocs.io/en/stable/serialcommunication.html#timing-of-the-serial-communications>
-pub fn minimum_serial_delay(baud_rate: u32) -> Duration {
-    // Timing of serial communications (minimum 3.5 character times)
-    let rate = baud_rate as f64;
-    let bit_time = Duration::from_secs_f64(1.0 / rate);
-    let char_time = bit_time * 11;
-    let result = Duration::from_millis((char_time.as_secs_f64() * 3.5 * 1_000.0) as u64);
-    let min_duration = Duration::from_micros(1_750);
-    if result < min_duration {
-        min_duration
-    } else {
-        result
-    }
-}
-
-pub fn check_serial_delay(delay: Duration, baud_rate: u32) -> Duration {
-    let min_delay = minimum_serial_delay(baud_rate);
-    if delay < min_delay {
-        warn!(
-            "Your serial delay of {delay:?} is below the minimum delay of {min_delay:?}, fallback to minimum"
-        );
-        return min_delay;
-    }
-    delay
-}
 
 async fn handle_commands(
     client: &mut AsyncAsciiClient,
@@ -55,7 +27,7 @@ async fn handle_commands(
         commandline::Commands::Daemon {
             poll_interval,
             format,
-            mode,
+            output_mode,
         } => {
             run_daemon(
                 client,
@@ -64,7 +36,7 @@ async fn handle_commands(
                 no_json,
                 *poll_interval,
                 *format,
-                mode.clone(),
+                *output_mode,
             )
             .await?;
         }
@@ -138,8 +110,12 @@ async fn handle_commands(
         commandline::Commands::SetCurrent { amperes, force } => {
             if *amperes == 0.0 && !force {
                 eprintln!("Warning: Setting charging current to 0A will immediately halt active charging.");
-                eprintln!("Pass --force to skip confirmation. Continue? [y/N]");
-                if !confirm_yes().await? {
+                if !device_daemon_core::prompt::confirm_yes_no(
+                    "Pass --force to skip confirmation. Continue? [y/N] ",
+                    Some("Please answer y or n. "),
+                )
+                .await?
+                {
                     eprintln!("Operation cancelled.");
                     return Ok(());
                 }
@@ -164,8 +140,12 @@ async fn handle_commands(
                 eprintln!(
                     "Warning: Setting charging power to 0W will immediately halt active charging."
                 );
-                eprintln!("Pass --force to skip confirmation. Continue? [y/N]");
-                if !confirm_yes().await? {
+                if !device_daemon_core::prompt::confirm_yes_no(
+                    "Pass --force to skip confirmation. Continue? [y/N] ",
+                    Some("Please answer y or n. "),
+                )
+                .await?
+                {
                     eprintln!("Operation cancelled.");
                     return Ok(());
                 }
@@ -240,10 +220,12 @@ async fn handle_commands(
         commandline::Commands::Reset { force } => {
             if !force {
                 eprintln!("CRITICAL WARNING: Resetting the wallbox charge controller may interrupt active charging sessions!");
-                eprintln!(
-                    "Pass --force to skip confirmation. Are you sure you want to proceed? [y/N]"
-                );
-                if !confirm_yes().await? {
+                if !device_daemon_core::prompt::confirm_yes_no(
+                    "Pass --force to skip confirmation. Are you sure you want to proceed? [y/N] ",
+                    Some("Please answer y or n. "),
+                )
+                .await?
+                {
                     eprintln!("Operation cancelled.");
                     return Ok(());
                 }
@@ -277,8 +259,12 @@ async fn handle_commands(
                 eprintln!(
                     "Warning: Disabling charging will cut power and stop the charging session!"
                 );
-                eprintln!("Pass --force to skip confirmation. Continue? [y/N]");
-                if !confirm_yes().await? {
+                if !device_daemon_core::prompt::confirm_yes_no(
+                    "Pass --force to skip confirmation. Continue? [y/N] ",
+                    Some("Please answer y or n. "),
+                )
+                .await?
+                {
                     eprintln!("Operation cancelled.");
                     return Ok(());
                 }
@@ -297,8 +283,8 @@ async fn handle_commands(
                 .with_context(|| "Failed to execute wake-up sequence")?;
             println!("Wake-up sequence completed.");
         }
-        commandline::Commands::Scan { max_address, force } => {
-            scan::handle_tcp_scan(client, *max_address, *force, delay).await?;
+        commandline::Commands::Scan { .. } => {
+            unreachable!("scan commands are handled before client connection")
         }
     }
     Ok(())
@@ -311,96 +297,51 @@ async fn run_daemon(
     no_json: bool,
     poll_interval: Option<Duration>,
     format: Option<commandline::OutputFormat>,
-    mode: Option<commandline::DaemonOutput>,
+    output_mode: Option<commandline::OutputMode>,
 ) -> Result<()> {
-    let output = mode.unwrap_or(match config.output.mode {
-        config::OutputMode::Console => commandline::DaemonOutput::Console,
-        config::OutputMode::Mqtt => commandline::DaemonOutput::Mqtt,
-    });
+    let output_mode = output_mode.unwrap_or(config.output.mode);
     let interval = delay.max(poll_interval.unwrap_or(config.daemon.poll_interval));
-    let format = format.or_else(|| {
-        (!(no_json && output == commandline::DaemonOutput::Console)).then_some(config.output.format)
-    });
+    let output_format =
+        format.unwrap_or(if no_json && output_mode == config::OutputMode::Console {
+            commandline::OutputFormat::Individual
+        } else {
+            config.output.format
+        });
     daemon::run(
         client,
-        output,
+        output_mode,
         interval,
-        no_json,
-        format,
+        output_format,
         &config.mqtt,
         &config.daemon,
     )
     .await
 }
 
-async fn confirm_yes() -> Result<bool> {
-    let mut input = String::new();
-    BufReader::new(tokio::io::stdin())
-        .read_line(&mut input)
-        .await
-        .context("Failed to read user confirmation")?;
-    Ok(input.trim().eq_ignore_ascii_case("y"))
-}
-
-#[derive(Clone, Copy)]
-struct RunSettings<'a> {
-    config: &'a config::Config,
+pub(crate) async fn connect_context(
+    connection: &config::ResolvedConnection,
     timeout: Duration,
     delay: Duration,
-    no_json: bool,
-}
-
-async fn run_serial(
-    settings: RunSettings<'_>,
-    device: &str,
-    baud_rate: u32,
-    address: u8,
-    parity_and_stop_bit: commandline::ParityAndStopBit,
-    command: Option<&commandline::Commands>,
-) -> Result<()> {
-    let delay = check_serial_delay(settings.delay, baud_rate);
-    if let Some(commandline::Commands::Scan { max_address, force }) = command {
-        return scan::handle_serial_scan(device, *max_address, *force, settings.timeout, delay)
-            .await;
+) -> Result<AsyncAsciiClient> {
+    match connection {
+        config::ResolvedConnection::Tcp { address, slave } => {
+            trace!("Open TCP {address} slave {slave}");
+            let address = address.to_string();
+            AsyncAsciiClient::connect_tcp(&address, *slave, timeout, delay).await
+        }
+        config::ResolvedConnection::Serial {
+            device,
+            baud_rate,
+            address,
+            framing,
+        } => {
+            let (parity, stop_bits) = serial::parity_and_stop_bits_to_tokio(*framing);
+            AsyncAsciiClient::connect_serial(
+                device, *baud_rate, parity, stop_bits, *address, timeout, delay,
+            )
+            .with_context(|| format!("Cannot connect to serial device {device}"))
+        }
     }
-
-    let (parity, stop_bits) = serial::parity_and_stop_bits_to_tokio(parity_and_stop_bit);
-    let mut client = AsyncAsciiClient::connect_serial(
-        device,
-        baud_rate,
-        parity,
-        stop_bits,
-        address,
-        settings.timeout,
-        delay,
-    )?;
-    handle_commands(
-        &mut client,
-        command,
-        delay,
-        settings.no_json,
-        settings.config,
-    )
-    .await
-}
-
-async fn run_tcp(
-    settings: RunSettings<'_>,
-    address: &str,
-    slave: u8,
-    command: Option<&commandline::Commands>,
-) -> Result<()> {
-    trace!("Open TCP {address} slave {slave}");
-    let mut client =
-        AsyncAsciiClient::connect_tcp(address, slave, settings.timeout, settings.delay).await?;
-    handle_commands(
-        &mut client,
-        command,
-        settings.delay,
-        settings.no_json,
-        settings.config,
-    )
-    .await
 }
 
 #[tokio::main]
@@ -409,108 +350,50 @@ async fn main() -> Result<()> {
     let _log_handle =
         device_daemon_core::logging::init_flexi_logger(args.verbose.log_level_filter())?;
     if let Some(commandline::Connection::Service { action }) = args.connection.as_ref() {
-        let (core_action, options) = action.as_core_parts();
-        if matches!(core_action, CoreServiceAction::Install) {
-            config::Config::load(&args.config)?;
-        }
-        return device_daemon_core::service_cli::manage_configured_service(
-            core_action,
+        return device_daemon_core::service_cli::handle_service_command(
+            action,
             "abl-evcc",
-            options,
             &args.config,
             &[],
+            |path| {
+                config::Config::load(path)?;
+                Ok(())
+            },
         );
     }
     let config = config::Config::load(&args.config)?;
     let timeout = args.timeout.unwrap_or(config.connection.timeout);
     let delay = args.delay.unwrap_or(config.connection.delay);
-    let run_settings = RunSettings {
-        config: &config,
-        timeout,
-        delay,
-        no_json: args.no_json,
-    };
-    let serial = &config.connection.serial;
-    let tcp = &config.connection.tcp;
+    let (connection, command) = config.resolve_connection(args.connection)?;
 
-    match args.connection.as_ref() {
-        Some(commandline::Connection::Serial {
-            device,
-            baud_rate,
-            address,
-            parity_and_stop_bit,
-            command,
-        }) => {
-            run_serial(
-                run_settings,
-                device.as_deref().unwrap_or(&serial.device),
-                baud_rate.unwrap_or(serial.baud_rate),
-                address.unwrap_or(serial.address),
-                parity_and_stop_bit.unwrap_or(serial.parity_and_stop_bit),
-                command.as_ref(),
-            )
-            .await?;
-        }
-        Some(commandline::Connection::Tcp {
-            address,
-            slave,
-            command,
-        }) => {
-            run_tcp(
-                run_settings,
-                address.as_deref().unwrap_or(&tcp.address),
-                slave.unwrap_or(tcp.slave),
-                command.as_ref(),
-            )
-            .await?;
-        }
-        Some(commandline::Connection::Service { .. }) => unreachable!("service handled above"),
-        None => match config.connection.mode {
-            config::ConnectionMode::Serial => {
-                run_serial(
-                    run_settings,
-                    &serial.device,
-                    serial.baud_rate,
-                    serial.address,
-                    serial.parity_and_stop_bit,
-                    None,
+    match &connection {
+        config::ResolvedConnection::Serial { baud_rate, .. } => {
+            let effective_delay =
+                effective_serial_delay(delay, *baud_rate, SerialFraming::ModbusAscii)?;
+            if let Some(commandline::Commands::Scan { max_address, force }) = command.as_ref() {
+                scan::run(&connection, *max_address, *force, timeout, effective_delay).await?;
+            } else {
+                let mut client = connect_context(&connection, timeout, effective_delay).await?;
+                handle_commands(
+                    &mut client,
+                    command.as_ref(),
+                    effective_delay,
+                    args.no_json,
+                    &config,
                 )
                 .await?;
             }
-            config::ConnectionMode::Tcp => {
-                run_tcp(run_settings, &tcp.address, tcp.slave, None).await?;
+        }
+        config::ResolvedConnection::Tcp { .. } => {
+            if let Some(commandline::Commands::Scan { max_address, force }) = command.as_ref() {
+                scan::run(&connection, *max_address, *force, timeout, delay).await?;
+            } else {
+                let mut client = connect_context(&connection, timeout, delay).await?;
+                handle_commands(&mut client, command.as_ref(), delay, args.no_json, &config)
+                    .await?;
             }
-        },
+        }
     }
 
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn serial_delay() {
-        assert_eq!(minimum_serial_delay(1200).as_millis(), 32);
-        assert_eq!(minimum_serial_delay(2400).as_millis(), 16);
-        assert_eq!(minimum_serial_delay(4800).as_millis(), 8);
-        assert_eq!(minimum_serial_delay(9600).as_millis(), 4);
-        assert_eq!(minimum_serial_delay(19200).as_millis(), 2);
-        assert_eq!(minimum_serial_delay(38400), Duration::from_micros(1_750));
-        assert_eq!(minimum_serial_delay(57600), Duration::from_micros(1_750));
-
-        // Fallback test
-        let low_delay = Duration::from_millis(1);
-        assert_eq!(
-            check_serial_delay(low_delay, 9600),
-            Duration::from_millis(4)
-        );
-
-        let good_delay = Duration::from_millis(50);
-        assert_eq!(
-            check_serial_delay(good_delay, 38400),
-            Duration::from_millis(50)
-        );
-    }
 }

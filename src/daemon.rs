@@ -1,61 +1,18 @@
 use crate::{
-    commandline::{DaemonOutput, OutputFormat},
     config::{DaemonConfig, MqttSettings},
     mqtt,
 };
 use abl_evcc_lib::{
-    protocol::Evcc2Firmware,
-    telemetry::{AblEvccSnapshot, DEVICE_TYPE},
-    tokio_async::AsyncAsciiClient,
+    protocol::Evcc2Firmware, telemetry::AblEvccSnapshot, tokio_async::AsyncAsciiClient,
 };
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use device_daemon_core::{
-    mqtt::{MqttClient, MqttControlMessage, MqttOutput},
+    mqtt::{MqttClient, MqttControlMessage},
     CommandEffect, ConsoleOutput, DaemonConfig as CoreDaemonConfig, Device, EitherOutput,
-    HardwareStatus, Output as CoreOutput,
+    OutputFormat, OutputMode,
 };
 use std::time::Duration;
-
-enum WallboxOutput {
-    Structured(EitherOutput<ConsoleOutput, MqttOutput>),
-    Text,
-}
-
-#[async_trait]
-impl CoreOutput<AblEvccSnapshot> for WallboxOutput {
-    async fn publish(&mut self, snapshot: &AblEvccSnapshot) -> Result<()> {
-        match self {
-            Self::Structured(output) => output.publish(snapshot).await,
-            Self::Text => {
-                println!("{}", snapshot.measurements);
-                Ok(())
-            }
-        }
-    }
-
-    async fn hardware_status(&mut self, status: HardwareStatus) -> Result<()> {
-        match self {
-            Self::Structured(output) => <EitherOutput<ConsoleOutput, MqttOutput> as CoreOutput<
-                AblEvccSnapshot,
-            >>::hardware_status(output, status)
-            .await,
-            Self::Text => Ok(()),
-        }
-    }
-
-    async fn shutdown(&mut self) -> Result<()> {
-        match self {
-            Self::Structured(output) => {
-                <EitherOutput<ConsoleOutput, MqttOutput> as CoreOutput<AblEvccSnapshot>>::shutdown(
-                    output,
-                )
-                .await
-            }
-            Self::Text => Ok(()),
-        }
-    }
-}
 
 struct WallboxDevice<'a> {
     client: &'a mut AsyncAsciiClient,
@@ -104,7 +61,7 @@ impl Device<MqttControlMessage> for WallboxDevice<'_> {
 
     async fn handle_command(
         &mut self,
-        command: device_daemon_core::mqtt::MqttControlMessage,
+        command: MqttControlMessage,
         connected: bool,
     ) -> Result<CommandEffect> {
         let Some(mqtt_client) = &self.mqtt_client else {
@@ -128,10 +85,9 @@ impl Device<MqttControlMessage> for WallboxDevice<'_> {
 
 pub async fn run(
     client: &mut AsyncAsciiClient,
-    output: DaemonOutput,
+    output_mode: OutputMode,
     interval: Duration,
-    no_json: bool,
-    output_format: Option<OutputFormat>,
+    output_format: OutputFormat,
     mqtt_config: &MqttSettings,
     daemon_config: &DaemonConfig,
 ) -> Result<()> {
@@ -140,40 +96,19 @@ pub async fn run(
     } else {
         interval
     };
-    let core_output_format = output_format.unwrap_or(OutputFormat::Json);
 
-    let (output, mqtt_client, control_receiver) = match output {
-        DaemonOutput::Console if no_json => (WallboxOutput::Text, None, None),
-        DaemonOutput::Console => (
-            WallboxOutput::Structured(EitherOutput::First(ConsoleOutput::new(core_output_format))),
+    let (output, mqtt_client, control_receiver) = match output_mode {
+        OutputMode::Console => (
+            EitherOutput::First(ConsoleOutput::new(output_format)),
             None,
             None,
         ),
-        DaemonOutput::Mqtt => {
-            let mut output_config = mqtt_config.core.clone();
-            output_config.allow_control |= mqtt_config.allow_reset;
-            let filter = format!("{}/command/#", output_config.topic);
-            let mut mqtt_output = MqttOutput::new(
-                &output_config,
-                DEVICE_TYPE,
-                core_output_format,
-                Some(filter),
-                true,
-            )
-            .context("Failed to initialize shared MQTT output")?;
-            let mqtt_client = mqtt_output.client();
-            let control_receiver = if mqtt_config.core.allow_control
-                || mqtt_config.allow_reset
-                || mqtt_config.core.allow_daemon_control
-            {
-                mqtt_output.take_control_receiver()
-            } else {
-                None
-            };
+        OutputMode::Mqtt => {
+            let setup = mqtt::setup(mqtt_config, output_format)?;
             (
-                WallboxOutput::Structured(EitherOutput::Second(mqtt_output)),
-                Some(mqtt_client),
-                control_receiver,
+                EitherOutput::Second(setup.output),
+                Some(setup.client),
+                setup.commands,
             )
         }
     };

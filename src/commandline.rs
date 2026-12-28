@@ -1,8 +1,9 @@
+use crate::config::DEFAULT_CONFIG_FILE;
 use abl_evcc_lib::protocol::Address;
 use clap::{Parser, Subcommand, ValueEnum};
 use clap_verbosity_flag::{InfoLevel, Verbosity};
 pub use device_daemon_core::duration::parse_duration;
-pub use device_daemon_core::{service_cli::ServiceAction, OutputFormat};
+pub use device_daemon_core::{service_cli::ServiceAction, OutputFormat, OutputMode};
 use std::{path::PathBuf, time::Duration};
 
 pub fn parse_address(s: &str) -> Result<u8, String> {
@@ -105,14 +106,6 @@ pub enum Connection {
 }
 
 #[derive(Subcommand, Debug, Clone, PartialEq)]
-pub enum DaemonOutput {
-    /// Continuously read and print values to the standard output (console).
-    Console,
-    /// Continuously read and publish values to an MQTT Broker
-    Mqtt,
-}
-
-#[derive(Subcommand, Debug, Clone, PartialEq)]
 pub enum Commands {
     /// Daemon mode to read all values continuously
     Daemon {
@@ -122,9 +115,9 @@ pub enum Commands {
         /// Output as a JSON document or as individual values/topics.
         #[arg(long, value_enum)]
         format: Option<OutputFormat>,
-
-        #[command(subcommand)]
-        mode: Option<DaemonOutput>,
+        /// Console or MQTT output; defaults to config.yml.
+        #[arg(long, value_enum)]
+        output_mode: Option<OutputMode>,
     },
     /// Scan the bus for connected ABL eMH1 wallbox (checks default 1, broadcast 0, then range)
     Scan {
@@ -203,7 +196,7 @@ const fn about_text() -> &'static str {
 #[command(version, about = about_text(), long_about = None)]
 pub struct Args {
     /// Path to the combined YAML configuration file.
-    #[arg(short, long, global = true, default_value = "config.yml")]
+    #[arg(short, long, global = true, default_value = DEFAULT_CONFIG_FILE)]
     pub config: PathBuf,
 
     #[command(flatten)]
@@ -289,6 +282,7 @@ mod tests {
             "2s",
             "--format",
             "individual",
+            "--output-mode",
             "mqtt",
         ])
         .unwrap();
@@ -298,7 +292,7 @@ mod tests {
                 Some(Commands::Daemon {
                     poll_interval,
                     format,
-                    mode: Some(DaemonOutput::Mqtt),
+                    output_mode: Some(OutputMode::Mqtt),
                 }),
             ..
         }) = args.connection

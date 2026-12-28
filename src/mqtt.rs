@@ -1,14 +1,40 @@
 use crate::config::MqttSettings;
-use abl_evcc_lib::tokio_async::AsyncAsciiClient;
+use abl_evcc_lib::{telemetry::DEVICE_TYPE, tokio_async::AsyncAsciiClient};
 use anyhow::Result;
 use device_daemon_core::{
     mqtt::{
         parse_mqtt_set_payload, process_daemon_command, MqttClient, MqttCommandResult,
-        MqttControlMessage,
+        MqttControlMessage, MqttOutput,
     },
-    CommandEffect,
+    CommandEffect, OutputFormat,
 };
 use std::time::Duration;
+use tokio::sync::mpsc;
+
+pub struct MqttSetup {
+    pub output: MqttOutput,
+    pub client: MqttClient,
+    pub commands: Option<mpsc::Receiver<MqttControlMessage>>,
+}
+
+pub fn setup(config: &MqttSettings, format: OutputFormat) -> Result<MqttSetup> {
+    let mut output_config = config.core.clone();
+    output_config.allow_control |= config.allow_reset;
+    let filter = format!("{}/command/#", output_config.topic);
+    let mut output = MqttOutput::new(&output_config, DEVICE_TYPE, format, Some(filter), true)?;
+    let client = output.client();
+    let commands =
+        if config.core.allow_control || config.allow_reset || config.core.allow_daemon_control {
+            output.take_control_receiver()
+        } else {
+            None
+        };
+    Ok(MqttSetup {
+        output,
+        client,
+        commands,
+    })
+}
 
 pub async fn handle_command(
     config: &MqttSettings,
@@ -26,7 +52,7 @@ pub async fn handle_command(
     );
 
     if let Some(command) = mqtt.command_name(&message.topic, "daemon") {
-        return handle_daemon_command(config, mqtt, command, &message.payload, poll_interval).await;
+        return handle_daemon_control(config, mqtt, command, &message.payload, poll_interval).await;
     }
 
     if let Some(command) = mqtt.command_name(&message.topic, "device") {
@@ -46,7 +72,7 @@ pub async fn handle_command(
     Ok(CommandEffect::Continue)
 }
 
-async fn handle_daemon_command(
+async fn handle_daemon_control(
     config: &MqttSettings,
     mqtt: &MqttClient,
     command: &str,

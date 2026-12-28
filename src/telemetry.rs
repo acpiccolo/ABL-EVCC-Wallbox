@@ -47,8 +47,6 @@ impl From<Evcc2Firmware> for AblEvccFirmware {
     }
 }
 
-pub type WallboxSnapshot = AblEvccSnapshot;
-
 #[cfg(all(test, feature = "serde"))]
 mod tests {
     use super::*;

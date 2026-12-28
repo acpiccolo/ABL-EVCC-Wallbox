@@ -1,15 +1,37 @@
-use crate::serial::{scan_serial_settings, serial_scan_to_tokio, serial_settings_label};
+use crate::{config, serial::scan_serial_settings};
 use abl_evcc_lib::{protocol as proto, tokio_async::AsyncAsciiClient, Address};
 use anyhow::{bail, Context, Result};
 use device_daemon_core::{
+    minimum_serial_delay,
     scan::{self, AddressPlan, ConfigureResult, ScanProfile, SerialProbe, SerialSettings},
     tcp_scan::{self, TcpProbe, TcpScanProfile},
+    SerialFraming,
 };
 use log::{debug, warn};
-use std::{io::Write, time::Duration};
+use std::time::Duration;
 
-pub async fn handle_serial_scan(
+pub async fn run(
+    connection: &config::ResolvedConnection,
+    max_address: u8,
+    force: bool,
+    timeout: Duration,
+    delay: Duration,
+) -> Result<()> {
+    match connection {
+        config::ResolvedConnection::Serial {
+            device, framing, ..
+        } => scan_serial(device, *framing, max_address, force, timeout, delay).await,
+        config::ResolvedConnection::Tcp { address, slave } => {
+            let mut client =
+                AsyncAsciiClient::connect_tcp(&address.to_string(), *slave, timeout, delay).await?;
+            scan_tcp(&mut client, max_address, force, delay).await
+        }
+    }
+}
+
+async fn scan_serial(
     device: &str,
+    default_parity: crate::commandline::ParityAndStopBit,
     max_address: u8,
     force: bool,
     timeout: Duration,
@@ -30,7 +52,6 @@ pub async fn handle_serial_scan(
     println!("Starting serial bus scan on {device} (max address: {max_address})...");
 
     let default_baud = proto::BaudRate::default();
-    let default_parity = crate::commandline::ParityAndStopBit::default();
     let default_serial = scan_serial_settings(default_baud, default_parity);
     let supported_serial = proto::BaudRate::ALL
         .into_iter()
@@ -42,7 +63,9 @@ pub async fn handle_serial_scan(
         .collect::<Vec<_>>();
     let minimum_delay = supported_serial
         .iter()
-        .map(|settings| crate::minimum_serial_delay(settings.baud_rate))
+        .map(|settings| minimum_serial_delay(settings.baud_rate, SerialFraming::ModbusAscii))
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
         .max()
         .unwrap_or_default();
     let delay_between_probes = delay.max(minimum_delay);
@@ -55,14 +78,13 @@ pub async fn handle_serial_scan(
     let profile = ScanProfile {
         default_serial,
         supported_serial,
-        addresses: AddressPlan {
-            default: Some(*proto::Address::default()),
-            broadcast: Some(proto::Address::BROADCAST),
-            addresses: (proto::Address::MIN_MODBUS..=proto::Address::MAX_MODBUS)
-                .take_while(|address| *address <= max_address)
-                .filter(|address| *address != *proto::Address::default())
-                .collect(),
-        },
+        addresses: AddressPlan::from_range(
+            proto::Address::MIN_MODBUS,
+            max_address,
+            Some(*proto::Address::default()),
+            Some(proto::Address::BROADCAST),
+            &[*proto::Address::default()],
+        ),
         operation_timeout: timeout
             .saturating_mul(6)
             .saturating_add(delay_between_probes)
@@ -85,7 +107,7 @@ pub async fn handle_serial_scan(
             "SUCCESS!\n  Device found with Modbus Slave ID: {}\n  Serial settings: {} Bd, {}\n  Firmware Revision: {}\n  PCBA Version: {}",
             found.address,
             found.serial.baud_rate,
-            serial_settings_label(found.serial),
+            found.serial.label(),
             found.details.firmware.firmware_revision(),
             found.details.firmware.pcba_version
         );
@@ -149,10 +171,10 @@ impl SerialProbe for AblSerialProbe<'_> {
             println!(
                 "Testing configuration: {} Bd, {} ...",
                 settings.baud_rate,
-                serial_settings_label(settings)
+                settings.label()
             );
         }
-        let (parity, stop_bits) = serial_scan_to_tokio(settings);
+        let (parity, stop_bits) = (settings.tokio_parity(), settings.tokio_stop_bits());
         match AsyncAsciiClient::connect_serial(
             self.device,
             settings.baud_rate,
@@ -186,14 +208,11 @@ impl SerialProbe for AblSerialProbe<'_> {
         let settings = self
             .current_settings
             .context("Serial scan probe is not configured")?;
-        print!(
+        scan::print_probe_progress(format_args!(
             "Checking {} Bd, {}, Slave ID {address} ... ",
             settings.baud_rate,
-            serial_settings_label(settings)
-        );
-        std::io::stdout()
-            .flush()
-            .context("Failed to flush stdout")?;
+            settings.label()
+        ))?;
         let client = self
             .client
             .as_mut()
@@ -203,14 +222,14 @@ impl SerialProbe for AblSerialProbe<'_> {
             Ok(firmware) => Ok(Some(ScanDetails { firmware })),
             Err(error) => {
                 debug!("No response from serial address {address}: {error}");
-                println!("no response.");
+                scan::print_no_response();
                 Ok(None)
             }
         }
     }
 }
 
-pub async fn handle_tcp_scan(
+async fn scan_tcp(
     client: &mut AsyncAsciiClient,
     max_address: u8,
     force: bool,
@@ -278,16 +297,13 @@ impl TcpProbe for AblTcpProbe<'_> {
     type Match = proto::Evcc2Firmware;
 
     async fn probe(&mut self, address: u8) -> Result<Option<Self::Match>> {
-        print!("Checking Slave ID {address} ... ");
-        std::io::stdout()
-            .flush()
-            .context("Failed to flush stdout")?;
+        scan::print_probe_progress(format_args!("Checking Slave ID {address} ... "))?;
         self.client.set_slave_id(address);
         match self.client.read_firmware().await {
             Ok(firmware) => Ok(Some(firmware)),
             Err(error) => {
                 debug!("No response from TCP slave ID {address}: {error}");
-                println!("no response.");
+                scan::print_no_response();
                 Ok(None)
             }
         }
